@@ -6,7 +6,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { Settings } from "./state";
-import type { AppEntry, AppUsage, ColorInfo, DayUsage, ProcInfo, TaskLine, TranscriptStats } from "../live/types";
+import type {
+  AppEntry, AppUsage, ColorInfo, DayUsage, DictatorStatus, FileSearchHit, ProcInfo, TaskLine, TidyMove, TranscriptStats,
+} from "../live/types";
 
 export const IS_TAURI =
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -64,12 +66,12 @@ export const Bridge = {
   /** Writes to %LOCALAPPDATA%\Winsle\winsle.log, next to the Rust lines. */
   log: (message: string) => call<void>("log_line", { message }),
 
-  // ── Claude Code hooks ─────────────────────────────────────────────────────
+  // ── ai_assistant Code hooks ─────────────────────────────────────────────────────
   hooksStatus: () => call<HookStatus>("hooks_status"),
   /** Diff to show before anything is written. `install: false` previews removal. */
   hooksPreview: (install: boolean) => callOrThrow<HookPreview>("hooks_preview", { install }),
   /**
-   * Writes ~/.claude/settings.json — only ever after an explicit click, and only
+   * Writes ~/.ai_assistant/settings.json — only ever after an explicit click, and only
    * when the file still matches the preview the user looked at.
    */
   hooksApply: (install: boolean, fingerprint: string) =>
@@ -79,7 +81,7 @@ export const Bridge = {
     call<void>("approval_decision", { requestId, decision }),
   /** "The card is up" — until this lands the relay only waits a moment. */
   approvalAck: (requestId: string) => call<void>("approval_ack", { requestId }),
-  /** "Nobody can act on this" — Claude Code asks in the terminal right away. */
+  /** "Nobody can act on this" — ai_assistant Code asks in the terminal right away. */
   approvalDecline: (requestId: string) => call<void>("approval_decline", { requestId }),
 
   // ── Chat, files, secrets ──────────────────────────────────────────────────
@@ -127,9 +129,6 @@ export const Bridge = {
   /** Ghost mode: the window ignores the mouse entirely. */
   setLocked: (locked: boolean) => call<void>("set_locked", { locked }),
   pickColor: () => call<ColorInfo | null>("pick_color"),
-  /** Explicit, in-memory OCR of the app that was in front of Winsle. */
-  visionRead: () => callOrThrow<{ windowTitle: string; text: string; width: number; height: number }>("vision_read"),
-  visionReadSelection: () => callOrThrow<{ windowTitle: string; text: string; width: number; height: number }>("vision_read_selection"),
   aiStatus: () => call<{ running: boolean; installed: boolean; models: string[] }>("ai_status"),
   aiStart: () => callOrThrow<boolean>("ai_start"),
   /** Local Ollama chat turn; rejects with a readable message. */
@@ -142,17 +141,22 @@ export const Bridge = {
     call<string | null>("lyrics_get", { artist, title, album, duration }),
   usageToday: () => call<AppUsage[]>("usage_today"),
   usageDays: (days: number) => call<DayUsage[]>("usage_days", { days }),
-  usageTop: (days: number) => call<AppUsage[]>("usage_top", { days }),
-  focusGuardSet: (active: boolean, apps: string[], sites: string[]) => call<void>("focus_guard_set", { active, apps, sites }),
-  focusGuardAllow: (minutes: number) => call<void>("focus_guard_allow", { minutes }),
-  distractDays: (days: number) => call<DayUsage[]>("distract_days", { days }),
-  distractTop: (days: number) => call<AppUsage[]>("distract_top", { days }),
   appsList: () => call<AppEntry[]>("apps_list"),
   appLaunch: (path: string) => callOrThrow<void>("app_launch", { path }),
   systemAction: (action: "lock" | "snip" | "settings" | "taskmgr") => callOrThrow<void>("system_action", { action }),
 
   /** Tray → Pause. Stops the integration pollers, not just the island. */
   setPaused: (paused: boolean) => call<void>("set_paused", { paused }),
+
+  setFocusActive: (active: boolean) => call<void>("set_focus_active", { active }),
+  snipOpen: () => callOrThrow<void>("snip_open_overlay"),
+  dictatorStatus: () => call<DictatorStatus>("dictator_status"),
+  dictatorLaunch: () => callOrThrow<boolean>("dictator_launch"),
+  dictatorTrigger: () => callOrThrow<string>("dictator_trigger"),
+  filesSearch: (query: string, limit = 12) => call<FileSearchHit[]>("files_search", { query, limit }),
+  filesTidyPlan: (folder?: string) => call<TidyMove[]>("files_tidy_plan", { folder: folder ?? null }),
+  filesTidyApply: (moves: TidyMove[]) => callOrThrow<number>("files_tidy_apply", { moves }),
+  filesTidyUndo: () => callOrThrow<number>("files_tidy_undo"),
 };
 
 export interface IntegrationUpdate {

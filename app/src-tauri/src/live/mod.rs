@@ -7,28 +7,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter};
 
 pub mod calendar;
-pub mod calendar_oauth;
 pub mod capture;
 pub mod dev;
+pub mod dictator;
 pub mod ai;
 pub mod extras;
-pub mod focus_guard;
 pub mod lyrics;
 pub mod media;
 pub mod notifs;
-pub mod notif_inbox;
-pub mod extensions;
-pub mod phone;
-pub mod production;
-pub mod devops;
-pub mod vision;
 pub mod privacy;
 pub mod progress;
-pub mod spotify;
+pub mod snip;
 pub mod sys;
 pub mod tools;
 pub mod usage;
-pub mod voice;
 
 static PAUSED: AtomicBool = AtomicBool::new(false);
 
@@ -63,8 +55,6 @@ fn start_now(app: AppHandle) {
     notifs::spawn(app.clone());
     calendar::spawn(app.clone());
     extras::spawn(app.clone());
-    phone::spawn(app.clone());
-    usage::spawn();
-    voice::spawn(app.clone());
+    usage::spawn(app.clone());
     capture::spawn(app);
 }

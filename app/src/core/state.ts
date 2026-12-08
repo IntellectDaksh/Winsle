@@ -3,7 +3,7 @@
 import type { BotEmoteName, BotStateName, IslandMode, IslandViewName } from "./layout";
 import type { EyeShape } from "../mochi/engine";
 
-export type AgentSource = "claudeCode" | "n8n";
+export type AgentSource = "ai_assistantCode" | "n8n";
 export type PillBadge = "approval" | "finished" | "error";
 
 export interface AgentTask {
@@ -58,10 +58,11 @@ const task = (
 
 /** AgentTask.integrationAgents — same ids, names and colours as macOS. */
 export const INTEGRATION_AGENTS: AgentTask[] = [
-  task("integration_claude", "VS Code", "#F5F6F8", "claudeCode"),
+  task("integration_ai_assistant", "VS Code", "#F5F6F8", "ai_assistantCode"),
   task("integration_resend", "Resend", "#22C55E", "n8n"),
   task("integration_n8n", "n8n", "#F29B38", "n8n"),
   task("integration_vercel", "Vercel", "#7C5CFF", "n8n"),
+  task("integration_supabase", "Supabase", "#3ECF8E", "n8n"),
   task("integration_github", "GitHub", "#F4505E", "n8n"),
   task("integration_notion", "Notion", "#8C8C8C", "n8n"),
   task("integration_calcom", "Cal.com", "#C9956A", "n8n"),
@@ -69,7 +70,7 @@ export const INTEGRATION_AGENTS: AgentTask[] = [
 ];
 
 export const TOGGLEABLE_INTEGRATION_IDS = [
-  "integration_resend", "integration_n8n", "integration_vercel", "integration_github",
+  "integration_resend", "integration_n8n", "integration_vercel", "integration_supabase", "integration_github",
   "integration_notion", "integration_calcom", "integration_stripe",
 ];
 
@@ -90,7 +91,7 @@ export interface Settings {
   screen: "primary" | "cursor";
   autostart: boolean;
   hooksInstalled: boolean;
-  /** Claude model used by the chat. */
+  /** ai_assistant model used by the chat. */
   model: string;
   /** Folders watched for growing render outputs. */
   renderDirs: string[];
@@ -98,6 +99,10 @@ export interface Settings {
   captureDir: string;
   /** Home tiles next to the VS Code card, in order (max 3). */
   homeWidgets: string[];
+  focusBlocklist?: string[];
+  focusGuardAction?: "warn" | "minimize";
+  dictatorPath?: string;
+  mcpEnabled?: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -106,22 +111,22 @@ export const DEFAULT_SETTINGS: Settings = {
   autoCloseInterval: 6,
   absenceInterval: 180,
   activeIntegrations: [
-    "integration_resend", "integration_n8n", "integration_vercel", "integration_github",
+    "integration_resend", "integration_n8n", "integration_vercel", "integration_supabase", "integration_github",
   ],
   screen: "primary",
   autostart: true,
   hooksInstalled: false,
-  model: "claude-opus-5",
+  model: "ai_assistant-opus-5",
   renderDirs: [],
   captureDir: "",
   homeWidgets: ["media", "calendar", "integrations"],
+  focusBlocklist: ["youtube", "reddit", "twitter", "x.com", "tiktok", "instagram", "twitch", "discord", "steam"],
+  focusGuardAction: "warn",
+  dictatorPath: "",
+  mcpEnabled: true,
 };
 
 type Listener = () => void;
-
-import { appendTaskStep, toggleIntegrationId, sanitizeSettings } from "./state-utils";
-
-export { appendTaskStep, toggleIntegrationId, sanitizeSettings };
 
 class AppState {
   mode: IslandMode = "hidden";
@@ -166,13 +171,7 @@ class AppState {
 
   /** Marks the UI dirty; the island re-renders on the next frame. */
   notify() {
-    for (const fn of this.listeners) {
-      try {
-        fn();
-      } catch (err) {
-        console.error("[State] Listener error:", err);
-      }
-    }
+    for (const fn of this.listeners) fn();
   }
 
   get focusTask(): AgentTask | null {
@@ -205,9 +204,9 @@ class AppState {
   appendStep(id: string, step: string) {
     const t = this.tasks.find((x) => x.id === id);
     if (!t) return;
-    const res = appendTaskStep(t.steps, step, 20);
-    t.steps = res.steps;
-    t.stepIndex = res.stepIndex;
+    t.steps.push(step);
+    if (t.steps.length > 20) t.steps.shift();
+    t.stepIndex = t.steps.length - 1;
     this.notify();
   }
 
@@ -222,7 +221,7 @@ class AppState {
   loadIntegrationTasks() {
     for (const proto of INTEGRATION_AGENTS) {
       const shouldLoad =
-        proto.id === "integration_claude" || this.settings.activeIntegrations.includes(proto.id);
+        proto.id === "integration_ai_assistant" || this.settings.activeIntegrations.includes(proto.id);
       const idx = this.tasks.findIndex((t) => t.id === proto.id);
       if (shouldLoad && idx < 0) this.tasks.push({ ...proto, steps: [] });
       if (!shouldLoad && idx >= 0) this.tasks.splice(idx, 1);
@@ -230,16 +229,19 @@ class AppState {
     // Keep the declared order so pills never shuffle.
     const order = INTEGRATION_AGENTS.map((t) => t.id);
     this.tasks.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
-    if (!this.focusId) this.focusId = "integration_claude";
+    if (!this.focusId) this.focusId = "integration_ai_assistant";
     this.notify();
   }
 
   toggleIntegration(id: string) {
-    const res = toggleIntegrationId(this.settings.activeIntegrations, id, 4);
-    if (!res.changed) return;
-    this.settings.activeIntegrations = res.active;
-    if (this.focusId === id && !res.active.includes(id)) {
-      this.focusId = "integration_claude";
+    if (id === "integration_ai_assistant") return;
+    const active = this.settings.activeIntegrations;
+    if (active.includes(id)) {
+      this.settings.activeIntegrations = active.filter((x) => x !== id);
+      if (this.focusId === id) this.focusId = "integration_ai_assistant";
+    } else {
+      if (active.length >= 4) return;
+      this.settings.activeIntegrations = [...active, id];
     }
     this.loadIntegrationTasks();
   }
@@ -250,4 +252,3 @@ class AppState {
 }
 
 export const State = new AppState();
-

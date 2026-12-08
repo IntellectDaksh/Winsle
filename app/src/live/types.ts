@@ -72,14 +72,11 @@ export interface NotifInfo {
 }
 
 export interface CalendarEvent {
-  id: string; // "ics:…", "g:…" (Google) or "m:…" (Outlook)
   title: string;
   start: number; // epoch ms
   end: number;
   joinUrl: string | null; // Meet / Zoom / Teams link found in the event
   location: string | null;
-  /** Set when you're an invitee of a Google/Outlook event. */
-  rsvp: "pending" | "accepted" | "declined" | "tentative" | null;
 }
 
 /** `live-calendar` — next 24 h, sorted, every 5 min and on calendar_refresh. */
@@ -126,7 +123,7 @@ export interface TaskLine {
   done: boolean;
 }
 
-/** `transcript_stats` — read from the Claude Code transcript (.jsonl). */
+/** `transcript_stats` — read from the ai_assistant Code transcript (.jsonl). */
 export interface TranscriptStats {
   model: string | null;
   contextTokens: number;
@@ -159,4 +156,42 @@ export interface DayUsage {
 export interface AppEntry {
   name: string;
   path: string;
+}
+
+export interface FileSearchHit {
+  name: string;
+  path: string;
+  snippet: string;
+}
+
+export interface TidyMove {
+  name: string;
+  from: string;
+  to: string;
+  category: string;
+}
+
+export interface DictatorStatus {
+  installed: boolean;
+  running: boolean;
+  enabled: boolean;
+  model: string;
+  device: string;
+  hotkey: string;
+  hotkeyMode: string;
+  lastText: string;
+  recent: string[];
+  launcherPath: string;
+}
+
+export interface SnipAnswer {
+  prompt: string;
+  answer: string;
+  imagePath: string;
+}
+
+export interface FocusDistraction {
+  app: string;
+  title: string;
+  action: string;
 }

@@ -1,5 +1,5 @@
 // Settings window — the place where anything that writes to disk is confirmed.
-// Stage 2 covers the Claude Code hooks and the general preferences; API keys and
+// Stage 2 covers the ai_assistant Code hooks and the general preferences; API keys and
 // integrations land here too in a later stage.
 
 import "./settings.css";
@@ -8,12 +8,6 @@ import { DEFAULT_SETTINGS, type Settings } from "../core/state";
 import { h, clear } from "../views/dom";
 import { DEFAULT_HOME_WIDGETS, WIDGET_LABELS } from "../live/widgets";
 import { prefs, save as savePref, setPrefs } from "../live/prefs";
-import { calendarAccountRows } from "../live/calendar-actions";
-import { voiceSection } from "../live/voice";
-import { phoneSection } from "./phone";
-import { notificationInboxSection, extensionsSection } from "./feature_hub";
-import { guardPrefs, parseList, setGuardPrefs } from "../live/coach";
-import { spotifySettingsRow } from "../live/spotify";
 
 let settings: Settings = { ...DEFAULT_SETTINGS };
 let version = "";
@@ -49,14 +43,14 @@ function renderDiff(text: string): HTMLElement {
   return box;
 }
 
-// ── Claude Code section ───────────────────────────────────────────────────────
+// ── ai_assistant Code section ───────────────────────────────────────────────────────
 
-function claudeSection(status: HookStatus): HTMLElement {
+function ai_assistantSection(status: HookStatus): HTMLElement {
   const body = h("div", { style: "display:flex;flex-direction:column;gap:12px" });
   const section = h(
     "section",
     {},
-    h("h2", {}, statusDot(status.installed), h("span", { text: "Claude Code" })),
+    h("h2", {}, statusDot(status.installed), h("span", { text: "ai_assistant Code" })),
     body,
   );
 
@@ -67,7 +61,7 @@ function claudeSection(status: HookStatus): HTMLElement {
     draw();
     const head = section.querySelector("h2")!;
     clear(head);
-    head.append(statusDot(status.installed), h("span", { text: "Claude Code" }));
+    head.append(statusDot(status.installed), h("span", { text: "ai_assistant Code" }));
   };
 
   function draw() {
@@ -75,8 +69,8 @@ function claudeSection(status: HookStatus): HTMLElement {
       h("div", {
         class: "hint",
         text: status.installed
-          ? "Winsle is hooked into your Claude Code sessions. Tool calls, questions and permission requests show up in the island, and you can answer them there."
-          : "Install the hooks to see your Claude Code sessions in the island and approve permissions without leaving what you are doing.",
+          ? "Winsle is hooked into your ai_assistant Code sessions. Tool calls, questions and permission requests show up in the island, and you can answer them there."
+          : "Install the hooks to see your ai_assistant Code sessions in the island and approve permissions without leaving what you are doing.",
       }),
       h("div", { class: "row" },
         h("label", { text: "settings.json" }),
@@ -103,7 +97,7 @@ function claudeSection(status: HookStatus): HTMLElement {
       onclick: () => showPreview(true),
     });
     // Writing hook commands that point at a relay which isn't there would give
-    // every Claude Code session a broken hook and nothing to show for it.
+    // every ai_assistant Code session a broken hook and nothing to show for it.
     if (!status.hookReady) {
       install.disabled = true;
       install.title = "The relay isn't installed yet.";
@@ -161,7 +155,7 @@ function claudeSection(status: HookStatus): HTMLElement {
         clear(body);
         body.append(h("div", {
           class: "notice ok",
-          text: `Done. Previous settings saved as ${backup}. Open a new Claude Code session to pick the hooks up.`,
+          text: `Done. Previous settings saved as ${backup}. Open a new ai_assistant Code session to pick the hooks up.`,
         }));
         window.setTimeout(() => void rebuild(), 2600);
       } catch (err) {
@@ -179,12 +173,12 @@ function claudeSection(status: HookStatus): HTMLElement {
   return section;
 }
 
-// ── Claude API section ────────────────────────────────────────────────────────
+// ── ai_assistant API section ────────────────────────────────────────────────────────
 
 const MODELS: [string, string][] = [
-  ["claude-opus-5", "Claude Opus 5"],
-  ["claude-sonnet-5", "Claude Sonnet 5"],
-  ["claude-haiku-4-5", "Claude Haiku 4.5"],
+  ["ai_assistant-opus-5", "ai_assistant Opus 5"],
+  ["ai_assistant-sonnet-5", "ai_assistant Sonnet 5"],
+  ["ai_assistant-haiku-4-5", "ai_assistant Haiku 4.5"],
 ];
 
 function apiSection(hasKey: boolean): HTMLElement {
@@ -254,7 +248,7 @@ function apiSection(hasKey: boolean): HTMLElement {
   return h(
     "section",
     {},
-    h("h2", {}, dot, h("span", { text: "Claude" })),
+    h("h2", {}, dot, h("span", { text: "ai_assistant" })),
     state,
     h("div", { class: "row" }, h("label", { text: "API key" }), field, saveBtn, clearBtn),
     h("div", { class: "row" }, h("label", { text: "Model" }), model),
@@ -279,6 +273,8 @@ const INTEGRATIONS: IntegrationDef[] = [
     fields: [{ key: "github-token", label: "Token", placeholder: "ghp_…", secret: true }] },
   { id: "integration_vercel", name: "Vercel", color: "#7C5CFF",
     fields: [{ key: "vercel-token", label: "Token", placeholder: "…", secret: true }] },
+  { id: "integration_supabase", name: "Supabase", color: "#3ECF8E",
+    fields: [{ key: "supabase-token", label: "Access token", placeholder: "sbp_…", secret: true }] },
   { id: "integration_n8n", name: "n8n", color: "#F29B38",
     fields: [
       { key: "n8n-url", label: "Instance URL", placeholder: "https://n8n.example.com", secret: false },
@@ -400,6 +396,39 @@ function generalSection(): HTMLElement {
     void save();
   });
 
+  const blocklist = h("input", {
+    type: "text",
+    value: (settings.focusBlocklist ?? ["youtube", "reddit", "twitter", "x.com", "tiktok", "instagram", "twitch", "discord", "steam"]).join(", "),
+    placeholder: "youtube, reddit, discord…",
+    style: "flex:1",
+  }) as HTMLInputElement;
+  blocklist.addEventListener("change", () => {
+    settings.focusBlocklist = blocklist.value.split(",").map((s) => s.trim()).filter(Boolean);
+    void save();
+  });
+
+  const guardAction = h("select", {}) as HTMLSelectElement;
+  guardAction.append(
+    h("option", { value: "warn", text: "Warn in island" }),
+    h("option", { value: "minimize", text: "Minimize + warn" }),
+  );
+  guardAction.value = settings.focusGuardAction ?? "warn";
+  guardAction.addEventListener("change", () => {
+    settings.focusGuardAction = guardAction.value as "warn" | "minimize";
+    void save();
+  });
+
+  const dictatorPath = h("input", {
+    type: "text",
+    value: settings.dictatorPath ?? "",
+    placeholder: "Auto-detect Dictator (optional path)",
+    style: "flex:1",
+  }) as HTMLInputElement;
+  dictatorPath.addEventListener("change", () => {
+    settings.dictatorPath = dictatorPath.value.trim();
+    void save();
+  });
+
   return h(
     "section",
     {},
@@ -421,6 +450,20 @@ function generalSection(): HTMLElement {
     h("div", { class: "row" },
       h("label", { text: "Launch at startup" }),
       toggle(settings.autostart, (v) => { settings.autostart = v; void save(); }),
+    ),
+    h("div", { class: "row" },
+      h("label", { text: "Focus guard" }),
+      blocklist,
+      guardAction,
+    ),
+    h("div", { class: "row" },
+      h("label", { text: "Dictator path" }),
+      dictatorPath,
+    ),
+    h("div", { class: "row" },
+      h("label", { text: "Local MCP server" }),
+      toggle(settings.mcpEnabled ?? true, (v) => { settings.mcpEnabled = v; void save(); }),
+      h("span", { class: "hint", text: "http://127.0.0.1:47821/mcp (restart to apply)" }),
     ),
   );
 }
@@ -456,7 +499,7 @@ function liveSection(hasCalendar: boolean): HTMLElement {
   const calDot = statusDot(hasCalendar);
   const calField = h("input", {
     type: "password",
-    placeholder: hasCalendar ? "••••••••••••  (stored)" : "https://calendar.google.com/calendar/ical/…/basic.ics",
+    placeholder: hasCalendar ? "••••••••••••  (stored)" : "https://calendar.example.com/sample-link",
     style: "flex:1 1 auto;min-width:0",
     autocomplete: "off",
     spellcheck: "false",
@@ -527,9 +570,6 @@ function liveSection(hasCalendar: boolean): HTMLElement {
     h("div", { class: "row" }, h("label", {}, calDot, h("span", { text: " Calendar" })), calField, calSave, calClear),
     h("div", { class: "hint", text: "Google Calendar → Settings → your calendar → \"Secret address in iCal format\". Outlook: Publish calendar → ICS. Stored in the Credential Manager. Reminders fire 30, 15 and 5 minutes before every event." }),
     calFeedback,
-    calendarAccountRows(() => void Bridge.calendarRefresh()),
-    h("div", { class: "hint", text: "Or sign in to read today's meetings with their join links, answer invites from the island and add events from the command palette (\"event tomorrow 3pm Call with Sam\"). Tokens stay in the Credential Manager." }),
-    spotifySettingsRow(),
     h("div", { class: "row" }, h("label", { text: "Render folders" }), dirs),
     h("div", { class: "hint", text: "Premiere, After Effects, Resolve… output folders. Winsle shows a growing file as a render and tells you when it stops." }),
     h("div", { class: "row" }, h("label", { text: "Capture inbox" }), captureDir),
@@ -589,36 +629,6 @@ function habitsSection(): HTMLElement {
   );
 }
 
-// ── Focus ─────────────────────────────────────────────────────────────────────
-
-function focusSection(): HTMLElement {
-  const g = guardPrefs();
-  const area = (value: string[], placeholder: string, apply: (v: string[]) => void) => {
-    const el = h("textarea", { rows: "2", placeholder, style: "width:100%" }) as HTMLTextAreaElement;
-    el.value = value.join(", ");
-    el.addEventListener("change", () => {
-      const list = parseList(el.value);
-      apply(list);
-      el.value = list.join(", ");
-    });
-    return el;
-  };
-  const recap = h("input", { type: "time", value: g.recap }) as HTMLInputElement;
-  recap.addEventListener("change", () => setGuardPrefs({ recap: recap.value }));
-  return h(
-    "section",
-    {},
-    h("h2", {}, h("span", { text: "Focus" })),
-    h("div", { class: "row" }, h("label", { text: "Block apps" })),
-    area(g.apps, "Discord, steam.exe", (apps) => setGuardPrefs({ apps })),
-    h("div", { class: "row" }, h("label", { text: "Block sites" })),
-    area(g.sites, "YouTube, Instagram", (sites) => setGuardPrefs({ sites })),
-    h("div", { class: "hint", text: "While a focus timer runs (Ctrl+Alt+F), a matching app or browser tab is minimised and you can allow it for 5 min. Sites match the browser window title. Nothing is closed and no admin rights are used. Time on these is counted for the weekly report." }),
-    h("div", { class: "row" }, h("label", { text: "Daily recap at" }), recap),
-    h("div", { class: "hint", text: "Clear the time to turn the recap off. The weekly report lives under Screen time." }),
-  );
-}
-
 // ── Boot ──────────────────────────────────────────────────────────────────────
 
 async function main() {
@@ -644,17 +654,12 @@ async function main() {
   clear(root);
   root.append(
     h("h1", {}, h("span", { text: "Winsle" }), h("span", { class: "version", text: version })),
-    claudeSection(status),
+    ai_assistantSection(status),
     apiSection(hasKey),
     integrationsSection(present),
     homeSection(),
     liveSection(hasCalendar),
     habitsSection(),
-    h("section", {}, h("h2", {}, h("span", { text: "Voice" })), voiceSection()),
-    phoneSection(),
-    notificationInboxSection(),
-    extensionsSection(),
-    focusSection(),
     generalSection(),
     h("div", {
       class: "hint",

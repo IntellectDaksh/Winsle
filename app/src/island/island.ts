@@ -20,7 +20,9 @@ import { buildHeader, buildViews, type ViewActions, type ViewHost } from "../vie
 import { h } from "../views/dom";
 import { IslandStateMachine } from "./fsm";
 import { CompactLive } from "../live/compact";
+import { Agent } from "../live/agent";
 import { Live } from "../live/store";
+import type { SnipAnswer } from "../live/types";
 import { save } from "../live/prefs";
 import { TEXT_VIEWS } from "../live/views";
 import { IDLE_DIM_MS, IdleLine } from "../live/idle";
@@ -154,12 +156,13 @@ export class Island {
         const urls: Record<string, string> = {
           integration_resend: "https://resend.com/emails",
           integration_vercel: "https://vercel.com/dashboard",
+          integration_supabase: "https://supabase.com/dashboard",
           integration_github: "https://github.com",
           integration_stripe: "https://dashboard.stripe.com/payments",
           integration_notion: "https://notion.so",
           integration_calcom: "https://app.cal.com/bookings",
         };
-        if (task.id === "integration_claude") void Bridge.openInVSCode(task.sessionCwd ?? null);
+        if (task.id === "integration_ai_assistant") void Bridge.openInVSCode(task.sessionCwd ?? null);
         else if (task.id === "integration_n8n") void Bridge.openN8n();
         else if (urls[task.id]) void Bridge.openUrl(urls[task.id]);
       },
@@ -175,8 +178,8 @@ export class Island {
         State.pendingApproval = null;
         State.isPinned = false;
         this.fsm.pinned = false;
-        State.updateTask("integration_claude", "working");
-        State.setPillBadge("integration_claude", null);
+        State.updateTask("integration_ai_assistant", "working");
+        State.setPillBadge("integration_ai_assistant", null);
         this.setView(State.defaultView());
       },
       toggleSound: () => {
@@ -293,6 +296,16 @@ export class Island {
       if (State.paused) return;
       if (State.mode === "expanded" && State.view === "palette") this.collapse();
       else this.alert("palette");
+    });
+    void onEvent<SnipAnswer>("snip-answer", (a) => {
+      Agent.history.unshift({
+        q: `Snip: ${a.prompt}`,
+        a: { text: a.answer, did: ["Snip & Ask"], ai: true },
+        at: Date.now(),
+      });
+      if (Agent.history.length > 6) Agent.history.pop();
+      State.notify();
+      this.alert("agent");
     });
     if (Live.locked) this.setLocked(true, true);
   }
@@ -586,6 +599,7 @@ export class Island {
     } else if (this.collapsed) {
       // Grow the window back before the island animates open.
       this.collapsed = false;
+      void Bridge.setMemoryLow(false);
       void Bridge.setCollapsed(false);
     }
   }

@@ -1,20 +1,18 @@
 // Winsle for Windows — app wiring and the commands the island calls.
 
-mod claude;
+mod ai_assistant;
 mod files;
 mod hooks;
 mod integrations;
 mod island;
 mod log;
+mod mcp;
 mod pipe;
 mod secrets;
 mod settings;
 mod live;
 mod tray;
-mod updater;
 mod win_user;
-mod workspaces;
-mod memory;
 
 use std::os::windows::process::CommandExt;
 use std::process::Command;
@@ -25,7 +23,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::{ManagerExt, MacosLauncher};
 
-use claude::{Chat, ChatContext, ChatReply};
+use ai_assistant::{Chat, ChatContext, ChatReply};
 use files::DroppedFile;
 use hooks::{HookPreview, HookStatus};
 use island::{PollGate, ScreenInfo};
@@ -52,7 +50,7 @@ pub struct BootInfo {
 #[tauri::command]
 fn boot(app: AppHandle, shared: State<Shared>) -> BootInfo {
     let mut settings = shared.settings.lock().unwrap().clone();
-    // The real state of ~/.claude/settings.json wins over whatever we stored.
+    // The real state of ~/.ai_assistant/settings.json wins over whatever we stored.
     settings.hooks_installed = hooks::status().installed;
     let screen = island::screen_info(&app, &settings.screen);
     BootInfo {
@@ -144,31 +142,13 @@ fn reposition(app: AppHandle, shared: State<Shared>) {
     island::apply_geometry(&app, &pref, collapsed);
 }
 
-pub(crate) fn is_safe_web_url(raw: &str) -> bool {
-    let s = raw.trim();
-    if s.is_empty() || s.len() > 2048 {
-        return false;
-    }
-    // Reject shell-injection vectors: control characters, quotes, and whitespace
-    if s.chars().any(|c| c.is_control() || c == '"' || c == '\'' || c == ' ' || c == '\t' || c == '\r' || c == '\n') {
-        return false;
-    }
-    if let Ok(parsed) = tauri::Url::parse(s) {
-        let scheme = parsed.scheme();
-        if (scheme == "http" || scheme == "https") && parsed.has_host() {
-            return true;
-        }
-    }
-    false
-}
-
 #[tauri::command]
 fn open_url(url: String) {
-    if !is_safe_web_url(&url) {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
         return;
     }
     let _ = Command::new("rundll32.exe")
-        .args(["url.dll,FileProtocolHandler", url.trim()])
+        .args(["url.dll,FileProtocolHandler", &url])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
 }
@@ -178,7 +158,7 @@ fn open_url(url: String) {
 #[tauri::command]
 fn open_in_vscode(path: Option<String>) -> bool {
     // No `cmd /C` anywhere near this. The path is a project folder chosen by
-    // whoever is using Claude Code, and cmd would happily read `&`, `^` and `%`
+    // whoever is using ai_assistant Code, and cmd would happily read `&`, `^` and `%`
     // in a folder name as syntax. Finding the launcher ourselves and handing the
     // path over as a separate argument keeps it a path.
     if let Some(code) = find_on_path("code") {
@@ -226,7 +206,7 @@ fn set_paused(paused: bool) {
     live::set_paused(paused);
 }
 
-// ── Claude Code hooks ─────────────────────────────────────────────────────────
+// ── ai_assistant Code hooks ─────────────────────────────────────────────────────────
 
 #[tauri::command]
 fn hooks_status() -> HookStatus {
@@ -267,14 +247,14 @@ fn approval_decision(app: AppHandle, request_id: String, decision: String) {
 
 /// The island has the card on screen, so the long wait for a human may begin.
 /// Until this arrives the relay only waits a few hundred milliseconds, which is
-/// what stops a paused or unresponsive island from freezing Claude Code.
+/// what stops a paused or unresponsive island from freezing ai_assistant Code.
 #[tauri::command]
 fn approval_ack(app: AppHandle, request_id: String) {
     pipe::acknowledge(&app, &request_id);
 }
 
 /// Nobody can act on this request — the island is paused, or another card is
-/// already up. Claude Code falls back to asking in the terminal immediately.
+/// already up. ai_assistant Code falls back to asking in the terminal immediately.
 #[tauri::command]
 fn approval_decline(app: AppHandle, request_id: String) {
     pipe::decline(&app, &request_id);
@@ -291,7 +271,7 @@ async fn chat_send(
     context: Option<ChatContext>,
 ) -> Result<ChatReply, String> {
     let model = shared.settings.lock().unwrap().model.clone();
-    claude::send(&chat, &model, query, context).await
+    ai_assistant::send(&chat, &model, query, context).await
 }
 
 #[tauri::command]
@@ -348,7 +328,7 @@ fn log_line(message: String) {
 /// for the *same* arguments as the island (see `additionalBrowserArgs` in
 /// tauri.conf.json) — a mismatch makes the second window come up blank, with no
 /// error anywhere.
-const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,BackForwardCache,AudioServiceOutOfProcess,SpareRendererForSitePerProcess,Prerender2 --enable-features=NetworkServiceInProcess2 --autoplay-policy=no-user-gesture-required --renderer-process-limit=1 --disable-background-networking --disable-component-update --disable-extensions --js-flags=--max-old-space-size=128 --disable-gpu --in-process-gpu";
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,BackForwardCache,AudioServiceOutOfProcess,SpareRendererForSitePerProcess,Prerender2 --enable-features=NetworkServiceInProcess2 --autoplay-policy=no-user-gesture-required --disable-background-networking --disable-component-update --disable-extensions --js-flags=--max-old-space-size=128";
 
 /// In a dev build the pages are served by Vite, so the second window needs the
 /// absolute dev URL; a bundled build resolves it inside the app bundle.
@@ -416,10 +396,16 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            log::line("single_instance: open");
+            if let Some(win) = island::window(app) {
+                island::set_memory_low(&win, false);
+                let _ = win.show();
+            }
+            island::set_ignore_cursor(app, false);
             let _ = app.emit_to(island::WINDOW_LABEL, "tray", "open".to_string());
+            show_settings_window(app);
         }))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Shared {
             settings: Mutex::new(loaded.clone()),
             gate: gate.clone(),
@@ -427,27 +413,6 @@ pub fn run() {
         .manage(Pending::default())
         .manage(Chat::default())
         .invoke_handler(tauri::generate_handler![
-            workspaces::workspace_snapshot,
-            workspaces::workspace_list,
-            workspaces::workspace_save,
-            workspaces::workspace_delete,
-            workspaces::workspace_resume,
-            memory::memory_sources,
-            memory::memory_add_source,
-            memory::memory_add_builtin,
-            memory::memory_remove_source,
-            memory::memory_reindex,
-            memory::memory_search,
-            memory::memory_clear,
-            live::production::production_scan,
-            live::devops::devops_snapshot,
-            live::devops::devops_run,
-            live::vision::vision_read,
-            live::vision::vision_read_selection,
-            live::focus_guard::focus_guard_set,
-            live::focus_guard::focus_guard_allow,
-            live::focus_guard::distract_days,
-            live::focus_guard::distract_top,
             boot,
             save_settings,
             set_collapsed,
@@ -478,9 +443,6 @@ pub fn run() {
             live::media::media_control,
             live::capture::capture_save,
             live::capture::capture_hotkey,
-            live::voice::voice_status,
-            live::voice::voice_configure,
-            live::voice::voice_install,
             live::extras::volume_step,
             live::lyrics::lyrics_get,
             live::ai::ai_status,
@@ -501,24 +463,7 @@ pub fn run() {
             live::capture::capture_toggle,
             live::capture::capture_open,
             live::calendar::calendar_refresh,
-            live::calendar_oauth::calendar_accounts,
-            live::calendar_oauth::calendar_connect,
-            live::calendar_oauth::calendar_disconnect,
-            live::calendar_oauth::calendar_rsvp,
-            live::calendar_oauth::calendar_quick_create,
             live::notifs::notif_open,
-            live::notif_inbox::notif_inbox,
-            live::notif_inbox::notif_triage,
-            live::notif_inbox::notif_to_task,
-            live::extensions::extension_list,
-            live::extensions::extension_install,
-            live::extensions::extension_remove,
-            live::extensions::extension_run,
-            live::extensions::extension_events,
-            live::phone::phone_status,
-            live::phone::phone_set_enabled,
-            live::phone::phone_revoke,
-            live::phone::phone_new_code,
             set_locked,
             live::tools::pick_color,
             live::tools::apps_list,
@@ -527,15 +472,17 @@ pub fn run() {
             live::dev::transcript_stats,
             live::usage::usage_today,
             live::usage::usage_days,
-            live::usage::usage_top,
-            live::spotify::spotify_status,
-            live::spotify::spotify_connect,
-            live::spotify::spotify_disconnect,
-            live::spotify::spotify_current,
-            live::spotify::spotify_like,
-            live::spotify::spotify_search_play,
-            live::spotify::spotify_playlists,
-            live::spotify::spotify_play_playlist,
+            live::usage::set_focus_active,
+            live::snip::snip_open_overlay,
+            live::snip::snip_close_overlay,
+            live::snip::snip_ask,
+            live::dictator::dictator_status,
+            live::dictator::dictator_launch,
+            live::dictator::dictator_trigger,
+            live::tools::files_search,
+            live::tools::files_tidy_plan,
+            live::tools::files_tidy_apply,
+            live::tools::files_tidy_undo,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -560,42 +507,12 @@ pub fn run() {
 
             log::line(format!("--- Winsle {} started ---", env!("CARGO_PKG_VERSION")));
             hooks::ensure_hook_exe(&handle);
-            // First launch after install: open Settings so the user can connect accounts.
-            let marker = settings::config_dir().join(".welcomed");
-            if !marker.exists() {
-                show_settings_window(&handle);
-                let _ = std::fs::create_dir_all(settings::config_dir());
-                let _ = std::fs::write(&marker, env!("CARGO_PKG_VERSION"));
-            }
             pipe::start(handle.clone());
             integrations::start(handle.clone());
             live::start(handle.clone());
+            mcp::spawn(handle.clone());
             Ok(())
         })
         .run(tauri::generate_context!())
         .expect("error while running Winsle");
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_is_safe_web_url() {
-        // Valid web urls
-        assert!(is_safe_web_url("https://example.com"));
-        assert!(is_safe_web_url("http://localhost:3000/path?query=1#frag"));
-        assert!(is_safe_web_url("https://sub.domain.org/api/v1"));
-
-        // Dangerous / injection attempts
-        assert!(!is_safe_web_url(""));
-        assert!(!is_safe_web_url("   "));
-        assert!(!is_safe_web_url("javascript:alert(1)"));
-        assert!(!is_safe_web_url("file:///C:/Windows/System32/cmd.exe"));
-        assert!(!is_safe_web_url("https://example.com\" & calc.exe"));
-        assert!(!is_safe_web_url("https://example.com/foo bar"));
-        assert!(!is_safe_web_url("https://example.com\ncalc.exe"));
-        assert!(!is_safe_web_url("https://"));
-        assert!(!is_safe_web_url("http://"));
-    }
 }
