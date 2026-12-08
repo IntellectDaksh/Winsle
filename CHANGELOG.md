@@ -1,14 +1,17 @@
 # Changelog
 
-## 1.0.0
+## 2.0.0
 
 ### Added
-- Account sign-in: Spotify, Google Calendar, and Outlook OAuth PKCE sign-in with local token persistence in Windows Credential Manager.
-- Phone link: pair any smartphone over local Wi-Fi via QR code for clipboard sync, media controls, and notification forwarding.
-- Focus guard & coach: automatic app and site minimization during focus sessions with nightly recaps and weekly stats.
-- Offline voice commands: push-to-talk (`Ctrl+Alt+J`) offline speech recognition powered by whisper.cpp.
-- Signed auto-updater: background update verification and desktop installer bootstrapper.
-- Environment fallback: optional `.env` support for API keys and configuration.
+- **Active Focus Distraction Guard**: monitors foreground app/title during Focus sessions against a configurable blocklist and warns in the island or minimizes distractions.
+- **Circle / Region Snip & Ask** (`Ctrl+Alt+S`): transparent screen overlay to drag or circle any region and ask a local Ollama vision model.
+- **System-Wide Voice Dictation (Link to Dictator)** (`Ctrl+Alt+D`): detects and launches Dictator, triggers its configured hotkey, and surfaces recent dictations.
+- **Winsle Local MCP Server**: JSON-RPC 2.0 MCP endpoint on `http://127.0.0.1:47821/mcp` exposing tasks, screen time, file search, Dictator status, and focus timer.
+- **File Search & Tidy Downloads**: fast local file search (`f <query>` in Command Palette) and one-click Downloads organization by file category with Undo.
+
+## 0.4.0
+
+### Added
 - Assistant (local mini agent): plain-language requests for reminders, timers, focus, tasks, media, volume, Do not disturb, calendar, screen time, journal and PC lock, handled by fast local rules; anything else goes to a local Ollama model that answers or uses one tool. Nothing leaves the PC.
 - Reminders: "remind me in 20 min to…" / "at 5pm…", with snooze and a countdown list.
 - Automations: focus pauses music, meetings pause music, app limits start a break, morning briefing, evening journal (journal.md).
@@ -23,15 +26,13 @@
 - Header: Assistant, Coding, Media, Timer, Calendar, Notifications and a More launcher; dark tooltips.
 
 ### Fixed
-- Fixed notification stream stopping when Windows resets its notification database.
-- Fixed repeated flashes not redrawing properly.
 - The palette and quick capture now reliably take the keyboard when another app is in front.
 - Local AI is never started when RAM is already above 88 %, and a broken Ollama install is reported instead of retried.
 
 ## 0.3.0
 
 ### Added
-- Coding cockpit: live step timeline with timings, files changed, commands, failures, sub-agents, context window use, model, Claude's last reply, turn history.
+- Coding cockpit: live step timeline with timings, files changed, commands, failures, sub-agents, context window use, model, ai_assistant's last reply, turn history.
 - Command palette (`Ctrl+Alt+K`): apps, projects, calculator, unit conversion, timers, notes, web search, clipboard search, system actions.
 - Screen time: active foreground time per app, 7-day chart, per-app daily limits.
 - Today: one-glance recap of focus, screen time, coding, tasks, calendar, downloads, clipboard and notifications.
@@ -56,3 +57,20 @@
 - Quiet mode while a calendar event is running.
 - Media seek, volume slider and mute.
 - System view: CPU / RAM graph, disk space, network throughput, uptime, battery, heaviest apps.
+- Calendar: more events, day separators, "free until" summary, copy meeting link.
+- Downloads: open, show in folder and a persistent recently finished list.
+- Home tiles for last copied text and inbox tasks.
+- Habits & privacy section in Settings.
+- Starts with Windows by default.
+
+### Fixed
+- Downloads that finish in under a second, or that the browser renames mid-way, are now announced.
+- Long calendar blocks (sleep, all-day) no longer count as meetings.
+
+### Changed
+- Lower idle memory: GPU work runs in the WebView2 browser process.
+
+## 0.1.1
+
+- Live activities: media, timer, calendar, downloads and renders, notifications, system, mic / camera, quick capture.
+- ai_assistant Code and Antigravity sessions, approvals and questions.
