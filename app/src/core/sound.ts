@@ -3,19 +3,18 @@
 // they are served at /sounds/<name>.wav. Default volume 0.12, slider range 0–0.2,
 // exactly like the Mac player, and several sounds may overlap.
 
-import {
-  SOUND_NAMES,
-  type SoundName,
-  DEFAULT_SOUND_VOLUME,
-  clampSoundVolume,
-  isValidSoundName,
-} from "./sound-utils";
+export const SOUND_NAMES = [
+  "peek", "open", "close", "hover", "blip", "slap", "annoyed", "dizzy", "greet",
+  "work", "finish", "error", "approval", "question", "approve", "gulp", "tick",
+  "send", "love", "pop", "proud", "wink", "yawn", "attach", "think", "search",
+  "rate", "sleep",
+] as const;
 
-export { SOUND_NAMES, type SoundName, clampSoundVolume, isValidSoundName };
+export type SoundName = (typeof SOUND_NAMES)[number];
 
 class SoundEngine {
   enabled = true;
-  volume = DEFAULT_SOUND_VOLUME;
+  volume = 0.12;
 
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
@@ -77,24 +76,12 @@ class SoundEngine {
   }
 
   setVolume(v: number) {
-    this.volume = clampSoundVolume(v);
+    this.volume = Math.max(0, Math.min(0.2, v));
     if (this.master) this.master.gain.value = this.volume;
   }
 
   setEnabled(on: boolean) {
     this.enabled = on;
-  }
-
-  hasSound(name: string): boolean {
-    return this.buffers.has(name);
-  }
-
-  isReady(): boolean {
-    return this.buffers.size > 0 && this.ctx != null;
-  }
-
-  loadedCount(): number {
-    return this.buffers.size;
   }
 
   play(name: SoundName | string) {
@@ -103,19 +90,15 @@ class SoundEngine {
     const master = this.master;
     const buf = this.buffers.get(name);
     if (!ctx || !master || !buf) return;
-    try {
-      if (this.idleTimer != null) {
-        window.clearTimeout(this.idleTimer);
-        this.idleTimer = null;
-      }
-      if (ctx.state === "suspended") void ctx.resume();
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-      src.connect(master);
-      src.start();
-    } catch {
-      /* AudioContext state transition or buffer decode issues must never crash */
+    if (this.idleTimer != null) {
+      window.clearTimeout(this.idleTimer);
+      this.idleTimer = null;
     }
+    if (ctx.state === "suspended") void ctx.resume();
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(master);
+    src.start();
   }
 }
 

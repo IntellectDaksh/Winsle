@@ -36,12 +36,7 @@ export type IslandViewName =
   | "usage"
   | "today"
   | "more"
-  | "agent"
-  | "workspaces"
-  | "memory"
-  | "vision"
-  | "production"
-  | "devops";
+  | "agent";
 
 export type BotStateName =
   | "idle"
@@ -68,43 +63,27 @@ export interface ViewLayout {
   agentMode: AgentLayoutMode;
 }
 
-import {
-  LAYOUT_DEFAULTS,
-  calcChatPromptHeight,
-  calcCornerRadius,
-  clampWindowPosition,
-  clampUploadProgress,
-} from "./layout-utils";
-
-export {
-  LAYOUT_DEFAULTS,
-  calcChatPromptHeight,
-  calcCornerRadius,
-  clampWindowPosition,
-  clampUploadProgress,
-};
-
 // The window is a fixed 720×320 (largest view) like the macOS panel; the island is
 // drawn inside it, glued to the top edge and horizontally centred.
-export const PANEL_W = LAYOUT_DEFAULTS.PANEL_W;
-export const PANEL_H = LAYOUT_DEFAULTS.PANEL_H;
+export const PANEL_W = 720;
+export const PANEL_H = 320;
 
 // No notch on a PC: these are the hidden/compact sizes from docs/SPEC.md.
-export const NOTCH_W = LAYOUT_DEFAULTS.NOTCH_W;
-export const NOTCH_H = LAYOUT_DEFAULTS.NOTCH_H;
-export const COMPACT_W = LAYOUT_DEFAULTS.COMPACT_W; // NOTCH_W + 104
+export const NOTCH_W = 184;
+export const NOTCH_H = 38;
+export const COMPACT_W = 288; // NOTCH_W + 104
 /** Compact island while a live activity (song, timer, download…) is shown in it. */
-export const COMPACT_LIVE_W = LAYOUT_DEFAULTS.COMPACT_LIVE_W;
+export const COMPACT_LIVE_W = 420;
 /** Widest the compact island grows (a long lyric line). */
-export const COMPACT_LIVE_MAX_W = LAYOUT_DEFAULTS.COMPACT_LIVE_MAX_W;
-export const EXPANDED_W = LAYOUT_DEFAULTS.EXPANDED_W;
+export const COMPACT_LIVE_MAX_W = 480;
+export const EXPANDED_W = 640;
 
-export const ROUNDED_CORNER = LAYOUT_DEFAULTS.ROUNDED_CORNER; // hidden / compact
-export const EXPANDED_CORNER = LAYOUT_DEFAULTS.EXPANDED_CORNER;
+export const ROUNDED_CORNER = 14; // hidden / compact
+export const EXPANDED_CORNER = 22;
 
 /** Invisible hover strip that wakes the island when hidden. */
-export const WAKE_STRIP_W = LAYOUT_DEFAULTS.WAKE_STRIP_W;
-export const WAKE_STRIP_H = LAYOUT_DEFAULTS.WAKE_STRIP_H;
+export const WAKE_STRIP_W = 240;
+export const WAKE_STRIP_H = 6;
 
 export const VIEW_LAYOUTS: Record<IslandViewName, ViewLayout> = {
   overview: { height: 160, botX: 50, botY: null, botDiameter: 46, agentMode: "pills" },
@@ -138,12 +117,7 @@ export const VIEW_LAYOUTS: Record<IslandViewName, ViewLayout> = {
   palette: { height: 262, botX: 44, botY: 70, botDiameter: 30, agentMode: "none" },
   usage: { height: 212, botX: 44, botY: 74, botDiameter: 34, agentMode: "none" },
   agent: { height: 262, botX: 44, botY: 70, botDiameter: 30, agentMode: "none" },
-  workspaces: { height: 300, botX: 44, botY: 70, botDiameter: 30, agentMode: "none" },
-  memory: { height: 300, botX: 44, botY: 70, botDiameter: 30, agentMode: "none" },
-  vision: { height: 300, botX: 44, botY: 70, botDiameter: 30, agentMode: "none" },
-  production: { height: 300, botX: 44, botY: 70, botDiameter: 30, agentMode: "none" },
-  devops: { height: 300, botX: 44, botY: 70, botDiameter: 30, agentMode: "none" },
-  more: { height: 300, botX: 44, botY: 70, botDiameter: 30, agentMode: "none" },
+  more: { height: 196, botX: 44, botY: 70, botDiameter: 30, agentMode: "none" },
   today: { height: 240, botX: 44, botY: 74, botDiameter: 34, agentMode: "none" },
 };
 
@@ -153,7 +127,7 @@ export const VIEW_LAYOUTS: Record<IslandViewName, ViewLayout> = {
 
 /** Chat view grows with the conversation — IslandContainer.chatPromptHeight. */
 export function chatPromptHeight(messageCount: number): number {
-  return calcChatPromptHeight(messageCount);
+  return Math.min(300, 240 + messageCount * 40);
 }
 
 export function islandSize(
@@ -191,7 +165,6 @@ export function botPosition(
   islandH: number,
   uploadProgress = 0,
 ): BotPlacement {
-  const safeProgress = clampUploadProgress(uploadProgress);
   switch (mode) {
     case "hidden":
       return { cx: 46, cy: 16, diameter: 6, opacity: 0 };
@@ -201,7 +174,7 @@ export function botPosition(
       const layout = VIEW_LAYOUTS[view];
       if (view === "uploading") {
         return {
-          cx: 36 + safeProgress * 526,
+          cx: 36 + uploadProgress * 526,
           cy: layout.botY ?? 103,
           diameter: layout.botDiameter,
           opacity: 1,
