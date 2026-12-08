@@ -3,17 +3,21 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use tauri::AppHandle;
 use windows::core::PWSTR;
-use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, ShowWindow, SW_MINIMIZE,
+};
 
 type Days = BTreeMap<String, BTreeMap<String, u64>>;
 
@@ -23,6 +27,20 @@ const KEEP_DAYS: i64 = 14;
 const SAVE_EVERY: Duration = Duration::from_secs(60);
 
 static STATE: Mutex<Days> = Mutex::new(BTreeMap::new());
+static FOCUS_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusDistraction {
+    pub app: String,
+    pub title: String,
+    pub action: String,
+}
+
+#[tauri::command]
+pub fn set_focus_active(active: bool) {
+    FOCUS_ACTIVE.store(active, Ordering::Relaxed);
+}
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -44,7 +62,7 @@ fn file() -> PathBuf {
 
 // Civil date <-> day number (Howard Hinnant's algorithm), so "N days ago"
 // needs no date crate.
-pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -52,7 +70,7 @@ pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
 }
 
-pub(crate) fn civil(z: i64) -> String {
+fn civil(z: i64) -> String {
     let z = z + 719468;
     let era = z.div_euclid(146097);
     let doe = z - era * 146097;
@@ -65,7 +83,7 @@ pub(crate) fn civil(z: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-pub(crate) fn today_num() -> i64 {
+fn today_num() -> i64 {
     let t = unsafe { GetLocalTime() };
     days_from_civil(t.wYear as i64, t.wMonth as i64, t.wDay as i64)
 }
@@ -86,12 +104,8 @@ fn merge(into: &mut Days, from: Days) {
     }
 }
 
-pub(crate) fn friendly(stem: &str) -> Option<String> {
-    let s = stem.trim();
-    if s.is_empty() {
-        return None;
-    }
-    let name = match s.to_ascii_lowercase().as_str() {
+fn friendly(stem: &str) -> Option<String> {
+    let name = match stem.to_ascii_lowercase().as_str() {
         "winsle" | "applicationframehost" | "lockapp" | "logonui" | "searchhost" | "shellexperiencehost"
         | "startmenuexperiencehost" | "textinputhost" => return None,
         "chrome" => "Chrome",
@@ -109,19 +123,21 @@ pub(crate) fn friendly(stem: &str) -> Option<String> {
         "figma" => "Figma",
         "whatsapp" => "WhatsApp",
         "notion" => "Notion",
-        "slack" => "Slack",
-        "obs64" => "OBS Studio",
-        _ => s,
+        _ => stem,
     };
     Some(name.to_string())
 }
 
-fn foreground_stem() -> Option<String> {
+fn foreground_info() -> Option<(HWND, String, String)> {
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_invalid() {
             return None;
         }
+        let mut tbuf = [0u16; 256];
+        let tlen = GetWindowTextW(hwnd, &mut tbuf);
+        let title = if tlen > 0 { String::from_utf16_lossy(&tbuf[..tlen as usize]) } else { String::new() };
+
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
         if pid == 0 {
@@ -136,8 +152,27 @@ fn foreground_stem() -> Option<String> {
             return None;
         }
         let path = PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]));
-        path.file_stem().map(|s| s.to_string_lossy().into_owned())
+        let stem = path.file_stem()?.to_string_lossy().into_owned();
+        Some((hwnd, stem, title))
     }
+}
+
+fn match_distraction(stem: &str, title: &str, blocklist: &[String]) -> Option<String> {
+    let sl = stem.to_lowercase();
+    if sl == "winsle" {
+        return None;
+    }
+    let tl = title.to_lowercase();
+    for raw in blocklist {
+        let q = raw.trim().to_lowercase();
+        if q.is_empty() {
+            continue;
+        }
+        if sl.contains(&q) || tl.contains(&q) {
+            return Some(raw.trim().to_string());
+        }
+    }
+    None
 }
 
 fn save() {
@@ -156,22 +191,44 @@ fn save() {
     }
 }
 
-pub fn spawn() {
-    std::thread::spawn(|| {
+pub fn spawn(app: AppHandle) {
+    std::thread::spawn(move || {
         // Merge rather than replace: a sample taken before the load must survive.
         if let Some(loaded) = std::fs::read_to_string(file()).ok().and_then(|s| serde_json::from_str::<Days>(&s).ok()) {
             merge(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()), loaded);
         }
         let mut saved = Instant::now();
+        let mut last_guard: Option<(String, Instant)> = None;
         loop {
             std::thread::sleep(Duration::from_secs(TICK));
             if !crate::live::paused() && crate::live::extras::idle_seconds() <= IDLE_SECS {
-                if let Some(stem) = foreground_stem() {
-                    crate::live::focus_guard::check(&stem);
+                if let Some((hwnd, stem, title)) = foreground_info() {
                     if let Some(name) = friendly(&stem) {
                         let day = civil(today_num());
                         let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
                         *g.entry(day).or_default().entry(name).or_default() += TICK;
+                    }
+                    if FOCUS_ACTIVE.load(Ordering::Relaxed) {
+                        let cfg = crate::settings::load();
+                        if let Some(matched) = match_distraction(&stem, &title, &cfg.focus_blocklist) {
+                            let cooling = last_guard
+                                .as_ref()
+                                .is_some_and(|(m, at)| m == &matched && at.elapsed() < Duration::from_secs(15));
+                            if !cooling {
+                                let act = if cfg.focus_guard_action == "minimize" {
+                                    unsafe { let _ = ShowWindow(hwnd, SW_MINIMIZE); }
+                                    "minimize"
+                                } else {
+                                    "warn"
+                                };
+                                crate::live::emit(&app, "focus-distraction", FocusDistraction {
+                                    app: matched.clone(),
+                                    title,
+                                    action: act.into(),
+                                });
+                                last_guard = Some((matched, Instant::now()));
+                            }
+                        }
                     }
                 }
             }
@@ -208,25 +265,6 @@ fn day_totals(days: &Days, today: i64, n: u32) -> Vec<DayUsage> {
 #[tauri::command]
 pub fn usage_days(days: u32) -> Vec<DayUsage> {
     day_totals(&STATE.lock().unwrap_or_else(|e| e.into_inner()), today_num(), days)
-}
-
-pub(crate) fn aggregate_top_apps(days: &Days, oldest_day: &str) -> Vec<AppUsage> {
-    let mut sum: BTreeMap<String, u64> = BTreeMap::new();
-    for (_, apps) in days.range(oldest_day.to_string()..) {
-        for (n, s) in apps {
-            *sum.entry(n.clone()).or_default() += s;
-        }
-    }
-    let mut v: Vec<AppUsage> = sum.into_iter().map(|(name, secs)| AppUsage { name, secs }).collect();
-    v.sort_by(|a, b| b.secs.cmp(&a.secs).then_with(|| a.name.cmp(&b.name)));
-    v
-}
-
-/// Per-app seconds summed over the last `days` days, biggest first.
-#[tauri::command]
-pub fn usage_top(days: u32) -> Vec<AppUsage> {
-    let oldest = civil(today_num() - days.clamp(1, KEEP_DAYS as u32) as i64 + 1);
-    aggregate_top_apps(&STATE.lock().unwrap_or_else(|e| e.into_inner()), &oldest)
 }
 
 #[cfg(test)]
@@ -272,31 +310,14 @@ mod tests {
         assert_eq!(friendly("Code").as_deref(), Some("VS Code"));
         assert_eq!(friendly("winsle"), None);
         assert_eq!(friendly("Blender").as_deref(), Some("Blender"));
-        assert_eq!(friendly("slack").as_deref(), Some("Slack"));
-        assert_eq!(friendly("obs64").as_deref(), Some("OBS Studio"));
-        assert_eq!(friendly("   "), None);
-        assert_eq!(friendly(""), None);
     }
 
     #[test]
-    fn test_aggregate_top_apps() {
-        let mut d: Days = BTreeMap::new();
-        d.insert("2026-10-01".into(), day(&[("Chrome", 100), ("VS Code", 250)]));
-        d.insert("2026-10-02".into(), day(&[("Chrome", 200), ("Spotify", 50), ("VS Code", 50)]));
-
-        let top = aggregate_top_apps(&d, "2026-10-01");
-        assert_eq!(top.len(), 3);
-        // VS Code = 300, Chrome = 300 (sorted alphabetically second), Spotify = 50
-        assert_eq!(top[0], AppUsage { name: "Chrome".into(), secs: 300 });
-        assert_eq!(top[1], AppUsage { name: "VS Code".into(), secs: 300 });
-        assert_eq!(top[2], AppUsage { name: "Spotify".into(), secs: 50 });
-
-        // Filter by oldest_day: only 2026-10-02
-        let top_recent = aggregate_top_apps(&d, "2026-10-02");
-        assert_eq!(top_recent.len(), 3);
-        assert_eq!(top_recent[0], AppUsage { name: "Chrome".into(), secs: 200 });
-        assert_eq!(top_recent[1], AppUsage { name: "Spotify".into(), secs: 50 });
-        assert_eq!(top_recent[2], AppUsage { name: "VS Code".into(), secs: 50 });
+    fn distraction_matching() {
+        let list = vec!["youtube".into(), "discord".into(), "".into()];
+        assert_eq!(match_distraction("chrome", "Rick Roll - YouTube", &list).as_deref(), Some("youtube"));
+        assert_eq!(match_distraction("Discord", "General", &list).as_deref(), Some("discord"));
+        assert_eq!(match_distraction("winsle", "YouTube", &list), None);
+        assert_eq!(match_distraction("Code", "main.rs - winsle", &list), None);
     }
 }
-

@@ -8,9 +8,6 @@ import { Sound } from "../core/sound";
 import { State } from "../core/state";
 import { load, prefs, save, today } from "./prefs";
 import { trackChanged } from "./lyrics";
-import { isSecretText } from "./security";
-import { hsl } from "./formatters";
-import { isNoise, appColor, sanitizeNotificationText } from "./notif-utils";
 import type { AppUsage, ColorInfo, TaskLine } from "./types";
 import type {
   CalendarEvent, CalendarInfo, ClipInfo, MediaInfo, NetInfo, PowerInfo, VolumeInfo, NotifInfo, PrivacyInfo, ProgressItem, ProgressInfo, SysInfo,
@@ -71,7 +68,6 @@ export interface FocusStats {
 }
 
 const CLIP_LIMIT = 25;
-export const CLIP_MAX_CHARS = 10_000;
 const HISTORY_LEN = 60;
 /** Input gap that counts as having taken a break. */
 const BREAK_RESET_S = 5 * 60;
@@ -139,8 +135,8 @@ class LiveStore {
   volume: VolumeInfo | null = null;
   /** Notifications that arrived while a Focus timer ran — summarised after. */
   private heldDuringFocus = 0;
-  /** When the current Claude Code burst of activity began (performance.now()). */
-  claudeSince: number | null = null;
+  /** When the current ai_assistant Code burst of activity began (performance.now()). */
+  ai_assistantSince: number | null = null;
   private open: Opener = () => {};
   private reveal: () => void = () => {};
 
@@ -225,6 +221,7 @@ class LiveStore {
       bankedMs: 0, startedAt: performance.now(), done: false, next,
     };
     Sound.play("blip");
+    this.syncFocusGuard();
     State.notify();
   }
 
@@ -234,6 +231,7 @@ class LiveStore {
       bankedMs: 0, startedAt: performance.now(), done: false, next: null,
     };
     Sound.play("blip");
+    this.syncFocusGuard();
     State.notify();
   }
 
@@ -247,6 +245,7 @@ class LiveStore {
       t.startedAt = performance.now();
       t.running = true;
     }
+    this.syncFocusGuard();
     State.notify();
   }
 
@@ -264,7 +263,13 @@ class LiveStore {
 
   clearTimer() {
     this.timer = null;
+    this.syncFocusGuard();
     State.notify();
+  }
+
+  private syncFocusGuard() {
+    const active = Boolean(this.timer && this.timer.running && !this.timer.done && this.timer.label === "Focus");
+    void Bridge.setFocusActive(active);
   }
 
   private checkTimer() {
@@ -273,6 +278,7 @@ class LiveStore {
     t.running = false;
     t.bankedMs = t.totalMs;
     t.done = true;
+    this.syncFocusGuard();
     Sound.play("finish");
     if (t.label === "Focus") {
       this.recordFocus(Math.round(t.totalMs / 60_000));
@@ -374,26 +380,15 @@ class LiveStore {
     State.notify();
   }
 
-  isAppMuted(app: string): boolean {
-    const target = app.trim().toLowerCase();
-    return this.mutedApps.some((a) => a.trim().toLowerCase() === target);
-  }
-
   muteApp(app: string) {
-    const clean = app.trim();
-    if (!clean) return;
-    if (!this.isAppMuted(clean)) {
-      this.mutedApps = [...this.mutedApps, clean];
-    }
-    const target = clean.toLowerCase();
-    this.notifs = this.notifs.filter((n) => n.app.trim().toLowerCase() !== target);
+    if (!this.mutedApps.includes(app)) this.mutedApps = [...this.mutedApps, app];
+    this.notifs = this.notifs.filter((n) => n.app !== app);
     save("mutedApps", this.mutedApps);
     State.notify();
   }
 
   unmuteApp(app: string) {
-    const target = app.trim().toLowerCase();
-    this.mutedApps = this.mutedApps.filter((a) => a.trim().toLowerCase() !== target);
+    this.mutedApps = this.mutedApps.filter((a) => a !== app);
     save("mutedApps", this.mutedApps);
     State.notify();
   }
@@ -402,14 +397,11 @@ class LiveStore {
 
   private addClip(text: string) {
     if (!prefs().clipHistory) return;
-    const clean = text.trim();
-    if (!clean || isSecretText(clean)) return;
-    const truncated = clean.length > CLIP_MAX_CHARS ? clean.slice(0, CLIP_MAX_CHARS) : clean;
-    const old = this.clips.find((c) => c.text === truncated);
-    const rest = this.clips.filter((c) => c.text !== truncated);
+    const old = this.clips.find((c) => c.text === text);
+    const rest = this.clips.filter((c) => c.text !== text);
     const pinned = rest.filter((c) => c.pinned);
     const loose = rest.filter((c) => !c.pinned).slice(0, Math.max(0, CLIP_LIMIT - pinned.length - 1));
-    const entry = { text: truncated, pinned: old?.pinned ?? false, time: Date.now() };
+    const entry = { text, pinned: old?.pinned ?? false, time: Date.now() };
     this.clips = entry.pinned ? [entry, ...pinned, ...loose] : [...pinned, entry, ...loose];
     save("clips", this.clips);
   }
@@ -639,9 +631,7 @@ class LiveStore {
     });
 
     void onEvent<NotifInfo>("live-notif", (n) => {
-      if (State.paused || this.isAppMuted(n.app)) return;
-      n.title = sanitizeNotificationText(n.title, 120);
-      n.body = sanitizeNotificationText(n.body, 300);
+      if (State.paused || this.mutedApps.includes(n.app)) return;
       // The same toast again (PowerToys, OEM tools…): bump the old one, stay quiet.
       const same = this.notifs.find((x) => x.app === n.app && x.title === n.title && x.body === n.body);
       if (same) {
@@ -715,7 +705,6 @@ class LiveStore {
         this.ownClip = null;
         return;
       }
-      if (isSecretText(c.text)) return;
       this.addClip(c.text);
       // Not while typing into the island itself, and never over a more important flash.
       if (State.mode === "expanded" && (State.view === "prompt" || State.view === "capture")) return;
@@ -729,9 +718,6 @@ class LiveStore {
     });
 
     void onEvent<null>("island-toggle", () => toggle());
-    // Generic one-off message from the backend (updater, etc.).
-    void onEvent<{ title: string; sub: string }>("live-flash", (f) =>
-      this.setFlash({ icon: "bell", color: "#A5B4FC", title: f.title, sub: f.sub, view: "notifs" }, 8000));
 
     // Ctrl+Alt+F: start a focus session, or pause/resume the one running.
     void onEvent<null>("hotkey-focus", () => {
@@ -741,6 +727,25 @@ class LiveStore {
     });
     void onEvent<null>("hotkey-clips", () => this.open("clips"));
     void onEvent<ColorInfo>("color-picked", (c) => void this.onColor(c));
+    void onEvent<{ app: string; title: string; action: string }>("focus-distraction", (d) => {
+      Sound.play("error");
+      this.setFlash({
+        icon: "bang",
+        color: "#F59E0B",
+        title: `Focus guard: ${d.app}`,
+        sub: d.action === "minimize" ? "Distraction minimized" : d.title || "Stay on task",
+        view: "timer",
+      }, 4000);
+    });
+    void onEvent<number>("mcp-focus-start", (mins) => {
+      this.startCountdown(mins || 25, "Focus", this.nextBreak());
+      this.open("timer");
+    });
+    void onEvent<null>("hotkey-dictate", () => {
+      void Bridge.dictatorTrigger()
+        .then((msg) => this.setFlash({ icon: "bolt", color: "#34D399", title: "Dictator", sub: msg, view: "agent" }, 2800))
+        .catch((err) => this.setFlash({ icon: "bang", color: "#F4505E", title: "Dictator", sub: String(err).replace(/^Error:\s*/, ""), view: "agent" }, 4000));
+    });
     // Screen time, refreshed in the background for limits and the recap.
     window.setInterval(() => void this.loadUsage(), 5 * 60_000);
     window.setTimeout(() => void this.loadUsage(true), 15_000);
@@ -836,5 +841,105 @@ export const Live = new LiveStore();
 
 // ── Formatting ────────────────────────────────────────────────────────────────
 
-export * from "./formatters";
-export * from "./notif-utils";
+export function fmtClock(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const mm = h ? String(m).padStart(2, "0") : String(m);
+  return `${h ? `${h}:` : ""}${mm}:${String(s).padStart(2, "0")}`;
+}
+
+export function fmtBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let v = n / 1024;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${units[i]}`;
+}
+
+/** "in 8 min", "in 1 h 5 min", "now", "started 3 min ago". */
+export function fmtUntil(startMs: number): string {
+  const diff = startMs - Date.now();
+  const mins = Math.round(Math.abs(diff) / 60_000);
+  if (mins === 0) return "now";
+  const span = mins >= 60 ? `${Math.floor(mins / 60)} h${mins % 60 ? ` ${mins % 60} min` : ""}` : `${mins} min`;
+  return diff > 0 ? `in ${span}` : `started ${span} ago`;
+}
+
+export function fmtTime(ms: number): string {
+  return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+export function fmtRate(bytesPerSec: number | null): string {
+  return bytesPerSec == null ? "—" : `${fmtBytes(Math.round(bytesPerSec))}/s`;
+}
+
+/** "3 d 4 h", "5 h 12 min", "42 min". */
+export function fmtUptime(s: number): string {
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d) return `${d} d ${h} h`;
+  if (h) return `${h} h ${m} min`;
+  return `${m} min`;
+}
+
+/** "just now", "5 min ago", "2 h ago", "Tue". */
+export function fmtAgo(ms: number): string {
+  const mins = Math.round((Date.now() - ms) / 60_000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} min ago`;
+  if (mins < 24 * 60) return `${Math.round(mins / 60)} h ago`;
+  return new Date(ms).toLocaleDateString([], { weekday: "short" });
+}
+
+/** "hsl(210, 60%, 40%)" for the colour picker. */
+export function hsl(r: number, g: number, b: number): string {
+  const [R, G, B] = [r / 255, g / 255, b / 255];
+  const max = Math.max(R, G, B);
+  const min = Math.min(R, G, B);
+  const l = (max + min) / 2;
+  const d = max - min;
+  let h = 0;
+  const sat = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+  if (d) {
+    if (max === R) h = ((G - B) / d) % 6;
+    else if (max === G) h = (B - R) / d + 2;
+    else h = (R - G) / d + 4;
+  }
+  h = Math.round(h * 60 + 360) % 360;
+  return `hsl(${h}, ${Math.round(sat * 100)}%, ${Math.round(l * 100)}%)`;
+}
+
+/** "3h 12m", "45m". */
+export function fmtHM(secs: number): string {
+  const m = Math.round(secs / 60);
+  return m >= 60 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m` : `${m}m`;
+}
+
+/** Toasts that are almost never worth an interruption. */
+const NOISE_APPS = /^(ASUS|MyASUS|Armoury Crate|GlideX|Windows|NVIDIA|Creative Cloud|Acrobat)$/i;
+const NOISE_TEXT = /administrator privileges|update (is )?available|survey|tips? (for|and)|get the most out of/i;
+
+export function isNoise(n: NotifInfo): boolean {
+  return NOISE_APPS.test(n.app) || NOISE_TEXT.test(`${n.title} ${n.body}`) || /^PowerToys$/.test(n.app);
+}
+
+/** Stable accent per app name (notification avatars). */
+export function appColor(app: string): string {
+  const known: Record<string, string> = {
+    WhatsApp: "#25D366", Discord: "#5865F2", Slack: "#E01E5A", Teams: "#6264A7", Outlook: "#0F6CBD",
+    Chrome: "#4285F4", Edge: "#0EA5E9", Spotify: "#1DB954", Telegram: "#2AABEE", Gmail: "#EA4335",
+    "VS Code": "#3B9EFF", Antigravity: "#A78BFA",
+  };
+  if (known[app]) return known[app];
+  const palette = ["#60A5FA", "#F472B6", "#FBBF24", "#34D399", "#A78BFA", "#F87171", "#22D3EE"];
+  let h = 0;
+  for (let i = 0; i < app.length; i++) h = (h * 31 + app.charCodeAt(i)) | 0;
+  return palette[Math.abs(h) % palette.length];
+}
