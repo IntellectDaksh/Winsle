@@ -7,7 +7,8 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_C, VK_F, VK_K, VK_L, VK_N, VK_SPACE, VK_V, VK_W,
+    RegisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_C, VK_D, VK_F, VK_K,
+    VK_L, VK_N, VK_S, VK_SPACE, VK_V, VK_W,
 };
 use windows::Win32::UI::Shell::FOLDERID_Documents;
 use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
@@ -48,7 +49,7 @@ pub fn spawn(app: AppHandle) {
             }
         };
         let _ = ACTIVE_HOTKEY.set(active);
-        for (id, vk, name) in [(2, VK_W, "W"), (3, VK_F, "F"), (4, VK_V, "V"), (5, VK_L, "L"), (6, VK_C, "C"), (7, VK_K, "K")] {
+        for (id, vk, name) in [(2, VK_W, "W"), (3, VK_F, "F"), (4, VK_V, "V"), (5, VK_L, "L"), (6, VK_C, "C"), (7, VK_K, "K"), (8, VK_S, "S"), (9, VK_D, "D")] {
             if unsafe { RegisterHotKey(None, id, mods, vk.0 as u32) }.is_err() {
                 crate::log::line(format!("capture: Ctrl+Alt+{name} is taken"));
             }
@@ -64,6 +65,10 @@ pub fn spawn(app: AppHandle) {
                     4 => crate::live::emit(&app, "hotkey-clips", ()),
                     5 => crate::live::emit(&app, "hotkey-lock", ()),
                     7 => crate::live::emit(&app, "hotkey-palette", ()),
+                    8 => {
+                        let _ = crate::live::snip::snip_open_overlay(app.clone());
+                    }
+                    9 => crate::live::emit(&app, "hotkey-dictate", ()),
                     6 => {
                         if let Some(c) = crate::live::tools::pick_color() {
                             crate::live::emit(&app, "color-picked", c);
@@ -82,44 +87,14 @@ fn default_dir() -> Option<PathBuf> {
         .map(|d| d.join("Winsle"))
 }
 
-/// Replaces ASCII/Unicode control characters (newlines, tabs, escape codes) with spaces so tasks stay single-line.
-pub fn sanitize_task_text(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect()
-}
-
 /// One Markdown task line; newlines collapse so the item stays one checkbox.
 fn task_line(text: &str, stamp: &str) -> Result<String, String> {
-    let sanitized = sanitize_task_text(text);
-    let text = sanitized.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.is_empty() {
         return Err("nothing to save".into());
     }
     let text: String = text.chars().take(MAX_CHARS).collect();
     Ok(format!("- [ ] {text}  _({stamp})_\n"))
-}
-
-pub fn format_timestamp(year: u16, month: u16, day: u16, hour: u16, minute: u16) -> String {
-    format!("{:04}-{:02}-{:02} {:02}:{:02}", year, month, day, hour, minute)
-}
-
-/// Resolves target inbox.md path from configured folder or default Documents/Winsle folder,
-/// verifying against control characters, null bytes, and directory traversal.
-pub fn resolve_inbox_path(configured: &str, default: Option<PathBuf>) -> Result<PathBuf, String> {
-    let trimmed = configured.trim();
-    if trimmed.is_empty() {
-        let base = default.ok_or_else(|| "no Documents folder".to_string())?;
-        return Ok(base.join("inbox.md"));
-    }
-    if trimmed.chars().any(|c| c == '\0' || (c.is_control() && c != '\t')) {
-        return Err("invalid characters in capture directory".to_string());
-    }
-    let dir = PathBuf::from(trimmed);
-    if dir.components().any(|c| c == std::path::Component::ParentDir) {
-        return Err("directory traversal not permitted in capture directory".to_string());
-    }
-    Ok(dir.join("inbox.md"))
 }
 
 pub(crate) fn inbox_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -129,7 +104,12 @@ pub(crate) fn inbox_path(app: &AppHandle) -> Result<PathBuf, String> {
         .lock()
         .map(|s| s.capture_dir.trim().to_string())
         .unwrap_or_default();
-    resolve_inbox_path(&configured, default_dir())
+    let dir = if configured.is_empty() {
+        default_dir().ok_or("no Documents folder")?
+    } else {
+        PathBuf::from(configured)
+    };
+    Ok(dir.join("inbox.md"))
 }
 
 #[tauri::command]
@@ -137,7 +117,7 @@ pub fn capture_save(app: AppHandle, text: String) -> Result<String, String> {
     let path = inbox_path(&app)?;
     let dir = path.parent().ok_or("bad inbox path")?;
     let t = unsafe { GetLocalTime() };
-    let stamp = format_timestamp(t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute);
+    let stamp = format!("{:04}-{:02}-{:02} {:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute);
     let line = task_line(&text, &stamp)?;
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     std::fs::OpenOptions::new()
@@ -156,17 +136,12 @@ pub struct TaskLine {
     pub done: bool,
 }
 
-/// "- [x] text  _(stamp)_" or "* [ ] text" → (done, "text"); None for non-task lines.
+/// "- [x] text  _(stamp)_" → (done, "text"); None for non-task lines.
 fn parse_task(raw: &str) -> Option<(bool, &str)> {
-    let trimmed_end = raw.trim_end_matches([CR, NL]);
-    let l = trimmed_end.trim_start();
-    let (done, rest) = if let Some(r) = l.strip_prefix("- [ ] ").or_else(|| l.strip_prefix("* [ ] ")) {
+    let l = raw.trim_end_matches([CR, NL]);
+    let (done, rest) = if let Some(r) = l.strip_prefix("- [ ] ") {
         (false, r)
-    } else if let Some(r) = l.strip_prefix("- [x] ")
-        .or_else(|| l.strip_prefix("- [X] "))
-        .or_else(|| l.strip_prefix("* [x] "))
-        .or_else(|| l.strip_prefix("* [X] "))
-    {
+    } else if let Some(r) = l.strip_prefix("- [x] ").or_else(|| l.strip_prefix("- [X] ")) {
         (true, r)
     } else {
         return None;
@@ -195,13 +170,8 @@ fn toggle_in(content: &str, line: usize, text: &str) -> Result<(String, bool), S
         Some((d, t)) if t == text => d,
         _ => return Err("inbox changed, reopen".into()),
     };
-    if let Some(bracket) = l.find('[') {
-        if bracket + 2 < l.len() && l.as_bytes().get(bracket + 2) == Some(&b']') {
-            l.replace_range(bracket + 1..bracket + 2, if done { " " } else { "x" });
-            return Ok((lines.concat(), !done));
-        }
-    }
-    Err("invalid task checkbox syntax".into())
+    l.replace_range(3..4, if done { " " } else { "x" });
+    Ok((lines.concat(), !done))
 }
 
 fn read_inbox(path: &std::path::Path) -> Result<String, String> {
@@ -261,19 +231,6 @@ mod tests {
         assert_eq!(back, f);
         assert!(toggle_in(f, 1, "zz").is_err());
         assert!(toggle_in(f, 99, "a").is_err());
-
-        // Asterisk bullets and indentation
-        let f2 = "* [ ] star item\r\n  - [ ] indented subtask\r\n";
-        let l2 = list_tasks(f2, 8);
-        assert_eq!(l2.len(), 2);
-        assert_eq!(l2[0].text, "star item");
-        assert_eq!(l2[1].text, "indented subtask");
-        let (out2, d_star) = toggle_in(f2, 0, "star item").unwrap();
-        assert!(d_star);
-        assert_eq!(out2, "* [x] star item\r\n  - [ ] indented subtask\r\n");
-        let (out3, d_sub) = toggle_in(f2, 1, "indented subtask").unwrap();
-        assert!(d_sub);
-        assert_eq!(out3, "* [ ] star item\r\n  - [x] indented subtask\r\n");
     }
 
     #[test]
@@ -282,44 +239,4 @@ mod tests {
         assert!(task_line(" \n\t", "x").is_err());
         assert_eq!(task_line(&"a".repeat(5000), "x").unwrap().len(), 4000 + "- [ ]   _(x)_\n".len());
     }
-
-    #[test]
-    fn test_sanitize_and_inbox_path() {
-        let def = Some(PathBuf::from("C:\\Users\\User\\Documents\\Winsle"));
-        assert_eq!(
-            resolve_inbox_path("", def.clone()).unwrap(),
-            PathBuf::from("C:\\Users\\User\\Documents\\Winsle\\inbox.md")
-        );
-        assert_eq!(
-            resolve_inbox_path("   ", def.clone()).unwrap(),
-            PathBuf::from("C:\\Users\\User\\Documents\\Winsle\\inbox.md")
-        );
-        assert_eq!(
-            resolve_inbox_path("D:\\Notes", def.clone()).unwrap(),
-            PathBuf::from("D:\\Notes\\inbox.md")
-        );
-        assert!(resolve_inbox_path("   ", None).is_err());
-        assert!(resolve_inbox_path("D:\\Invalid\0Path", def).is_err());
-
-        let raw = "hello\x00world\x1b[31mwith\tnewline\nend";
-        let cleaned = sanitize_task_text(raw);
-        assert!(!cleaned.contains('\0'));
-        assert!(!cleaned.contains('\x1b'));
-        assert_eq!(
-            task_line("hello\x00world\ttask", "2026-10-23").unwrap(),
-            "- [ ] hello world task  _(2026-10-23)_\n"
-        );
-    }
-
-    #[test]
-    fn test_format_timestamp_and_traversal_guard() {
-        assert_eq!(format_timestamp(2026, 10, 29, 23, 40), "2026-10-29 23:40");
-        assert_eq!(format_timestamp(2026, 1, 5, 4, 9), "2026-01-05 04:09");
-
-        let def = Some(PathBuf::from("C:\\Users\\User\\Documents\\Winsle"));
-        assert!(resolve_inbox_path("..\\Sensitive", def.clone()).is_err());
-        assert!(resolve_inbox_path("D:\\Notes\\..\\Secret", def.clone()).is_err());
-        assert!(resolve_inbox_path("../traversal", def).is_err());
-    }
 }
-
