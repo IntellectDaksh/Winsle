@@ -47,6 +47,7 @@ function arr(id: string, key: string): Record<string, unknown>[] {
 const OPEN_URLS: Record<string, string> = {
   integration_resend: "https://resend.com/emails",
   integration_vercel: "https://vercel.com/dashboard",
+  integration_supabase: "https://supabase.com/dashboard",
   integration_github: "https://github.com",
   integration_stripe: "https://dashboard.stripe.com/payments",
   integration_notion: "https://notion.so",
@@ -57,14 +58,14 @@ function idleCard(task: AgentTask, openSettings: () => void): HTMLElement {
   const info = State.integrations[task.id];
   const configured = info?.configured ?? false;
   const error = info?.error ?? null;
-  // The Claude Code pill is about hooks, not a key — the macOS wording would be
+  // The ai_assistant Code pill is about hooks, not a key — the macOS wording would be
   // misleading here.
-  const missing = task.id === "integration_claude" ? "Hooks not installed" : "Key not configured";
+  const missing = task.id === "integration_ai_assistant" ? "Hooks not installed" : "Key not configured";
   const label = error ?? (configured ? "Connected · loading…" : missing);
   const statusColor = error || !configured ? "#F4505E" : "#22C55E";
 
   const actions = h("div", { class: "int-actions" });
-  if (task.id === "integration_claude") {
+  if (task.id === "integration_ai_assistant") {
     actions.append(
       h("button", {
         class: "link-btn",
@@ -110,7 +111,7 @@ function idleCard(task: AgentTask, openSettings: () => void): HTMLElement {
   return h(
     "div",
     { class: "int-card" },
-    header(task.color, task.id === "integration_claude" ? "VS Code" : task.name, "Integration"),
+    header(task.color, task.id === "integration_ai_assistant" ? "VS Code" : task.name, "Integration"),
     h("div", { class: "int-status" }, dot(statusColor, 5), h("span", { text: label })),
     actions,
   );
@@ -172,6 +173,24 @@ function vercelDetail(onBack: () => void): HTMLElement {
     ),
     body,
   );
+}
+
+// ── Supabase ──────────────────────────────────────────────────────────────────
+
+function supabaseCard(): HTMLElement {
+  const projects = arr("integration_supabase", "projects");
+  const total = get("integration_supabase").total;
+  const extra = total != null ? h("span", { class: "int-total" }, h("span", { text: String(total) })) : undefined;
+  const rows = h("div", { class: "int-rows" });
+  projects.slice(0, 3).forEach((p, i) => {
+    const ok = String(p.status ?? "").includes("ACTIVE");
+    const accent = ok ? "#3ECF8E" : "#F5A524";
+    rows.append(listRow(accent, i === 0,
+      h("span", { class: "int-name", text: String(p.name ?? "?") }),
+      h("span", { class: "int-ago", text: String(p.region ?? "") }),
+    ));
+  });
+  return h("div", { class: "int-card" }, header("#3ECF8E", "Supabase", "Projects", extra), rows);
 }
 
 // ── Resend ────────────────────────────────────────────────────────────────────
@@ -388,6 +407,8 @@ export function hasIntegrationData(id: string): boolean {
   switch (id) {
     case "integration_vercel":
       return arr(id, "deployments").length > 0;
+    case "integration_supabase":
+      return arr(id, "projects").length > 0;
     case "integration_resend":
       return arr(id, "emails").length > 0;
     case "integration_github":
@@ -426,6 +447,8 @@ export function renderIntegrationCard(task: AgentTask, hooks: IntegrationCardHoo
       return notionCard();
     case "integration_calcom":
       return calcomCard();
+    case "integration_supabase":
+      return supabaseCard();
     default:
       return idleCard(task, hooks.openSettings);
   }

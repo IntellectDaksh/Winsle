@@ -1,4 +1,4 @@
-// Claude Code hook events → island state.
+// ai_assistant Code hook events → island state.
 // Port of HookServer.processEvent / processPermissionRequest from the macOS app.
 // Difference from macOS: no terminal filter. On Windows the hook fires from any
 // terminal (Windows Terminal, VS Code, PowerShell…) and all of them are handled.
@@ -10,7 +10,7 @@ import type { Island } from "./island";
 import { Live } from "../live/store";
 import { Dev } from "../live/dev";
 
-const CLAUDE_ID = "integration_claude";
+const ai_assistant_ID = "integration_ai_assistant";
 
 /** Clears the approval card if no decision was made before the hook gave up. */
 let pendingTimeout: number | null = null;
@@ -28,35 +28,105 @@ interface HookPayload {
   transcript_path?: string;
 }
 
-import {
-  PROJECT_ALIASES,
-  aliasProjectName,
-  lastPathComponent,
-  TOOL_LABELS,
-  stepLabel,
-  APPROVAL_FIELDS,
-  approvalTarget,
-} from "./hook-parser";
-
-export {
-  PROJECT_ALIASES,
-  aliasProjectName,
-  lastPathComponent,
-  TOOL_LABELS,
-  stepLabel,
-  APPROVAL_FIELDS,
-  approvalTarget,
+const PROJECT_ALIASES: Record<string, string> = {
+  "notch-buddy": "Notch Buddy",
+  notchbuddy: "Notch Buddy",
+  notch_buddy: "Notch Buddy",
 };
 
+function aliasProjectName(name: string): string {
+  return PROJECT_ALIASES[name.toLowerCase()] ?? name;
+}
+
+function lastPathComponent(p: string): string {
+  const cleaned = p.replace(/[\\/]+$/, "");
+  const idx = Math.max(cleaned.lastIndexOf("\\"), cleaned.lastIndexOf("/"));
+  return idx >= 0 ? cleaned.slice(idx + 1) : cleaned;
+}
+
+/** Short verb per ai_assistant Code tool, shown before the file / command. */
+const TOOL_LABELS: Record<string, string> = {
+  Bash: "Run",
+  Read: "Read",
+  Write: "Write",
+  Edit: "Edit",
+  Glob: "Find",
+  Grep: "Search",
+  WebSearch: "Web search",
+  WebFetch: "Fetch",
+  TodoWrite: "Tasks",
+  Task: "Agent",
+  Agent: "Agent",
+  LS: "List",
+  MultiEdit: "Edit",
+  NotebookEdit: "Notebook",
+  PowerShell: "Run",
+  // Antigravity tool names (via the bridge)
+  run_command: "Run",
+  read_file: "Read",
+  write_file: "Write",
+  edit_file: "Edit",
+  search_web: "Search",
+  ask_question: "Question",
+  invoke_subagent: "Subagent",
+  manage_task: "Task",
+  schedule: "Schedule",
+  view_file: "Read",
+  write_to_file: "Write",
+  replace_file_content: "Edit",
+};
+
+function stepLabel(tool: string, input: Record<string, unknown>): string {
+  const label = TOOL_LABELS[tool] ?? tool;
+  const str = (k: string) => (typeof input[k] === "string" ? (input[k] as string) : null);
+  const cmd = str("command");
+  if (cmd) return `${label} · ${cmd.slice(0, 40)}`;
+  const path = str("path");
+  if (path) return `${label} · ${lastPathComponent(path)}`;
+  const file = str("file_path");
+  if (file) return `${label} · ${lastPathComponent(file)}`;
+  const query = str("query");
+  if (query) return `${label} · ${query.slice(0, 40)}`;
+  return label;
+}
+
+/**
+ * What the Allow button actually authorises. Approving "Write" tells you nothing
+ * — approving `Write · C:\…\.env` tells you everything, and the difference is
+ * the whole point of approving from the island rather than blind.
+ *
+ * Ordered by how specific the field is, so an unfamiliar tool still shows
+ * whatever identifying string it carries instead of falling back to its name.
+ */
+const APPROVAL_FIELDS = [
+  "command", // Bash, PowerShell
+  "file_path", // Write, Edit, MultiEdit, NotebookEdit
+  "path", // Read, LS
+  "url", // WebFetch
+  "query", // WebSearch
+  "pattern", // Glob, Grep
+  "prompt", // Task
+] as const;
+
+function approvalTarget(tool: string, input: Record<string, unknown>): string {
+  for (const field of APPROVAL_FIELDS) {
+    const value = input[field];
+    if (typeof value === "string" && value.trim()) {
+      return `${tool} · ${value.trim()}`;
+    }
+  }
+  return tool;
+}
+
 function upsert(projectName: string, cwd: string) {
-  const t = State.tasks.find((x) => x.id === CLAUDE_ID);
+  const t = State.tasks.find((x) => x.id === ai_assistant_ID);
   if (!t) return;
   t.name = projectName;
   if (cwd) t.sessionCwd = cwd;
 }
 
 function clearSession() {
-  const t = State.tasks.find((x) => x.id === CLAUDE_ID);
+  const t = State.tasks.find((x) => x.id === ai_assistant_ID);
   if (!t) return;
   t.steps = [];
   t.stepIndex = 0;
@@ -70,7 +140,7 @@ export function registerHookHandlers(island: Island) {
 
 function handleHook(island: Island, payload: HookPayload) {
   if (State.paused) {
-    // Silence here used to cost Claude Code nearly two minutes: the relay waited
+    // Silence here used to cost ai_assistant Code nearly two minutes: the relay waited
     // for a decision from an island that had already decided not to look. Say so,
     // and the terminal takes the question immediately.
     if (payload.request_id) void Bridge.approvalDecline(payload.request_id);
@@ -82,7 +152,7 @@ function handleHook(island: Island, payload: HookPayload) {
   const cwd = payload.cwd ?? "";
   const raw = lastPathComponent(cwd);
   const projectName = aliasProjectName(raw || "Session");
-  const focused = State.focusId === CLAUDE_ID;
+  const focused = State.focusId === ai_assistant_ID;
 
   /** Alerts force the island open; work events only reveal the compact island. */
   const surface = (view: Parameters<Island["alert"]>[0], isAlert: boolean) => {
@@ -95,11 +165,11 @@ function handleHook(island: Island, payload: HookPayload) {
     }
   };
 
-  // How long Claude has been at it, for the idle capsule ("Claude · working 4m").
-  if (name === "UserPromptSubmit" || (Live.claudeSince == null && (name === "PreToolUse" || name === "SessionStart"))) {
-    Live.claudeSince = performance.now();
+  // How long ai_assistant has been at it, for the idle capsule ("ai_assistant · working 4m").
+  if (name === "UserPromptSubmit" || (Live.ai_assistantSince == null && (name === "PreToolUse" || name === "SessionStart"))) {
+    Live.ai_assistantSince = performance.now();
   }
-  if (name === "Stop" || name === "SessionEnd" || name === "StopFailure") Live.claudeSince = null;
+  if (name === "Stop" || name === "SessionEnd" || name === "StopFailure") Live.ai_assistantSince = null;
 
   switch (name) {
     case "SessionStart":
@@ -110,75 +180,75 @@ function handleHook(island: Island, payload: HookPayload) {
 
     case "UserPromptSubmit": {
       upsert(projectName, cwd);
-      State.updateTask(CLAUDE_ID, "thinking");
+      State.updateTask(ai_assistant_ID, "thinking");
       // The field is `prompt`; reading `message` meant this step was always blank.
       const asked = payload.prompt ?? payload.message;
-      if (asked) State.appendStep(CLAUDE_ID, asked.slice(0, 60));
+      if (asked) State.appendStep(ai_assistant_ID, asked.slice(0, 60));
       surface("overview", false);
       break;
     }
 
     case "PreToolUse": {
       upsert(projectName, cwd);
-      State.updateTask(CLAUDE_ID, "working");
+      State.updateTask(ai_assistant_ID, "working");
       const tool = payload.tool_name ?? "Tool";
-      State.appendStep(CLAUDE_ID, stepLabel(tool, payload.tool_input ?? {}));
+      State.appendStep(ai_assistant_ID, stepLabel(tool, payload.tool_input ?? {}));
       surface("overview", false);
       break;
     }
 
     case "PostToolUse":
-      State.updateTask(CLAUDE_ID, "working");
+      State.updateTask(ai_assistant_ID, "working");
       break;
 
     case "PostToolUseFailure":
-      State.updateTask(CLAUDE_ID, "working");
-      State.appendStep(CLAUDE_ID, "⚠ failed");
+      State.updateTask(ai_assistant_ID, "working");
+      State.appendStep(ai_assistant_ID, "⚠ failed");
       break;
 
     case "Notification": {
       const message = payload.message ?? "";
       const lower = message.toLowerCase();
       if (lower.includes("rate limit") || lower.includes("limite d")) {
-        State.updateTask(CLAUDE_ID, "ratelimit");
+        State.updateTask(ai_assistant_ID, "ratelimit");
         Sound.play("rate");
       } else if (message.endsWith("?")) {
-        State.updateTask(CLAUDE_ID, "question");
-        State.appendStep(CLAUDE_ID, message);
+        State.updateTask(ai_assistant_ID, "question");
+        State.appendStep(ai_assistant_ID, message);
       }
       break;
     }
 
     case "Stop":
-      State.updateTask(CLAUDE_ID, "finished");
-      if (payload.message) State.appendStep(CLAUDE_ID, payload.message.slice(0, 60));
+      State.updateTask(ai_assistant_ID, "finished");
+      if (payload.message) State.appendStep(ai_assistant_ID, payload.message.slice(0, 60));
       Sound.play("finish");
       if (focused) surface("finished", true);
-      else State.setPillBadge(CLAUDE_ID, "finished");
+      else State.setPillBadge(ai_assistant_ID, "finished");
       window.setTimeout(() => {
-        State.updateTask(CLAUDE_ID, "idle");
-        State.setPillBadge(CLAUDE_ID, null);
+        State.updateTask(ai_assistant_ID, "idle");
+        State.setPillBadge(ai_assistant_ID, null);
       }, 5200);
       break;
 
     case "StopFailure":
-      State.updateTask(CLAUDE_ID, "error");
+      State.updateTask(ai_assistant_ID, "error");
       Sound.play("error");
       if (focused) surface("error", true);
-      else State.setPillBadge(CLAUDE_ID, "error");
+      else State.setPillBadge(ai_assistant_ID, "error");
       break;
 
     case "SessionEnd":
-      State.updateTask(CLAUDE_ID, "idle");
+      State.updateTask(ai_assistant_ID, "idle");
       clearSession();
       break;
 
     case "SubagentStart":
-      State.appendStep(CLAUDE_ID, "+ subagent");
+      State.appendStep(ai_assistant_ID, "+ subagent");
       break;
 
     case "SubagentStop":
-      State.appendStep(CLAUDE_ID, "• subagent done");
+      State.appendStep(ai_assistant_ID, "• subagent done");
       break;
 
     case "PermissionRequest": {
@@ -203,7 +273,7 @@ function handleHook(island: Island, payload: HookPayload) {
       // The relay's short ack window closes in 800 ms; everything below this
       // line is synchronous, so the card really is up by the time it lands.
       if (requestId) void Bridge.approvalAck(requestId);
-      State.updateTask(CLAUDE_ID, "approval");
+      State.updateTask(ai_assistant_ID, "approval");
       State.isPinned = true;
       Sound.play("approval");
       if (focused) {
@@ -212,7 +282,7 @@ function handleHook(island: Island, payload: HookPayload) {
         // Another agent holds the view, so the card would yank it away. The badge
         // is the signal instead — but it has to be on screen for that to mean
         // anything, hence the reveal. We just told the relay a human can act.
-        State.setPillBadge(CLAUDE_ID, "approval");
+        State.setPillBadge(ai_assistant_ID, "approval");
         island.reveal();
       }
       // Winsle answers within 108 s or not at all; after that the terminal has
@@ -223,8 +293,8 @@ function handleHook(island: Island, payload: HookPayload) {
         State.pendingApproval = null;
         State.isPinned = false;
         island.dropPin();
-        State.updateTask(CLAUDE_ID, "working");
-        State.setPillBadge(CLAUDE_ID, null);
+        State.updateTask(ai_assistant_ID, "working");
+        State.setPillBadge(ai_assistant_ID, null);
         if (State.view === "approval") island.setView(State.defaultView());
         State.notify();
       }, 110_000);
