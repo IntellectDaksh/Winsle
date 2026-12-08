@@ -1,36 +1,23 @@
-$candidates = @(
-    (Join-Path $env:LOCALAPPDATA "Programs\Winsle\winsle.exe"),
-    (Join-Path $env:ProgramFiles "Winsle\winsle.exe"),
-    (Join-Path $PSScriptRoot "..\winsle.exe"),
-    (Join-Path $PSScriptRoot "winsle.exe"),
-    (Join-Path $PSScriptRoot "..\app\target\release\winsle.exe"),
-    (Join-Path $env:LOCALAPPDATA "Winsle\bin\winsle.exe"),
-    "D:\Project X\winsle\app\target\release\winsle.exe",
-    "D:\project x\Github Pushes\winsle-export\app\target\release\winsle.exe"
-)
-
-$exe = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-
-Add-Type -AssemblyName System.Windows.Forms
-$p = Get-Process winsle -ErrorAction SilentlyContinue
-
-if ($p) {
-    $p | Stop-Process -Force
-    $msg = "Winsle stopped"
-} else {
-    if (-not $exe) {
-        [System.Windows.Forms.MessageBox]::Show("Could not find winsle.exe. Please run 'cargo build --release' or install via setup.", "Winsle", "OK", "Warning")
-        exit 1
-    }
-    Start-Process $exe -WorkingDirectory (Split-Path $exe)
-    $msg = "Winsle started"
+# Starts Winsle if it is not running, stops it if it is.
+# Meant for a desktop shortcut or batch launcher:
+#   powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "<repo>\scripts\toggle-winsle.ps1"
+$root = Split-Path $PSScriptRoot -Parent
+$exe = Join-Path $root 'app\target\release\winsle.exe'
+if (-not (Test-Path $exe)) {
+    $exe = Join-Path $root 'app\target\debug\winsle.exe'
 }
-
-if ($exe -and (Test-Path $exe)) {
-    $n = New-Object System.Windows.Forms.NotifyIcon
-    $n.Icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe)
-    $n.Visible = $true
-    $n.ShowBalloonTip(2000, "Winsle", $msg, "Info")
-    Start-Sleep 3
-    $n.Dispose()
+$running = Get-Process winsle -ErrorAction SilentlyContinue
+Add-Type -AssemblyName System.Windows.Forms
+if ($running) {
+    $running | Stop-Process -Force
+    # Force-kill skips WebView2 shutdown, so its helper processes would linger.
+    Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" |
+        Where-Object { $_.CommandLine -match 'com\.winsle\.app' } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+} elseif (Test-Path $exe) {
+    # Re-link ai_assistant Code and Antigravity on every start; no-op when already linked.
+    node (Join-Path $PSScriptRoot 'hooks\link-hooks.mjs') | Out-Null
+    Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe -Parent)
+} else {
+    [System.Windows.Forms.MessageBox]::Show("Not built yet:`n$exe", 'Winsle') | Out-Null
 }
