@@ -167,7 +167,10 @@ pub fn handle_rpc(rpc: &Value, app: Option<&AppHandle>) -> Value {
 
 fn call_tool(name: &str, args: &Value, app: Option<&AppHandle>) -> Result<Value, String> {
     match name {
-        "winsle_tasks_list" => Ok(json!(crate::live::capture::capture_list())),
+        "winsle_tasks_list" => {
+            let a = app.ok_or("app handle unavailable")?;
+            Ok(json!(crate::live::capture::capture_list(a.clone())?))
+        }
         "winsle_tasks_add" => {
             let text = args["text"].as_str().unwrap_or("").trim().to_string();
             if text.is_empty() {
