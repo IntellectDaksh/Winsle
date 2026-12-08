@@ -112,7 +112,10 @@ fn format_hotkey(mods: &[String]) -> String {
             "alt" => "Alt",
             "shift" => "Shift",
             "space" => "Space",
-            other => other,
+            other => {
+                let _ = other;
+                m.as_str()
+            }
         })
         .collect::<Vec<_>>()
         .join("+")
