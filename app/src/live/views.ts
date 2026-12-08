@@ -13,10 +13,6 @@ import type { ProcInfo } from "./types";
 import { buildMoreViews } from "./views2";
 import { buildAgentViews } from "./views3";
 import { Agent } from "./agent";
-import { Spotify, HEART, HEART_OUTLINE, type SpotifyTrack } from "./spotify";
-import { calendarRsvp } from "./calendar-actions";
-import { sanitizeColor } from "./color";
-import { summarizeProgress } from "./progress-utils";
 
 export function shell(...children: Node[]): { el: HTMLElement; body: HTMLElement } {
   const body = h("div", { class: "lv-body" }, ...children);
@@ -78,22 +74,7 @@ function buildMedia(): ViewHost {
     volTimer = window.setTimeout(() => void Live.setVolume(Number(vol.value) / 100), 40);
   });
   const volRow = h("div", { class: "lv-vol" }, muteBtn, vol);
-  // Only when Spotify is the player and the account is linked (Settings → Live).
-  let liked: SpotifyTrack | null = null;
-  let likedFor = "";
-  const heart = roundBtn(HEART_OUTLINE, "Save to Liked Songs", () => {
-    if (!liked) return;
-    const t = liked;
-    void Spotify.setLiked(t, !t.liked).then(drawHeart, (err) =>
-      Live.setFlash({ icon: "vol", color: "#1DB954", title: "Spotify", sub: String(err.message ?? err), view: "media" }, 4000));
-  });
-  function drawHeart() {
-    heart.style.display = liked ? "" : "none";
-    heart.title = liked?.liked ? "Remove from Liked Songs" : "Save to Liked Songs";
-    heart.replaceChildren(svg(liked?.liked ? HEART : HEART_OUTLINE, 13, { fill: liked?.liked ? "#1DB954" : undefined }));
-  }
-  drawHeart();
-  controls.append(heart, volRow);
+  controls.append(volRow);
   const player = h("div", { class: "lv-media" }, art,
     h("div", { class: "lv-col" }, title, sub, bar, times, controls));
   const none = empty("Nothing playing.", "Play something in Spotify, YouTube, VLC… and it shows up here.");
@@ -110,15 +91,6 @@ function buildMedia(): ViewHost {
       body.classList.toggle("centered", !m);
       if (!m) return;
       title.textContent = m.title || "Unknown title";
-      const key = `${m.app}${m.title}${m.artist}`;
-      if (key !== likedFor) {
-        likedFor = key;
-        liked = null;
-        drawHeart();
-        void Spotify.track(m).then((t) => {
-          if (likedFor === key) { liked = t; drawHeart(); }
-        });
-      }
       sub.textContent = [m.artist, m.app].filter(Boolean).join(" · ");
       if (m.art !== artSrc) {
         artSrc = m.art;
@@ -377,7 +349,7 @@ function buildCalendar(actions: ViewActions): ViewHost {
         : current ? `In “${current.title || "Busy"}” until ${fmtTime(current.end)}`
         : next ? `Free until ${fmtTime(next.start)}` : "";
       summary.style.display = summary.textContent ? "" : "none";
-      const k = `${c.error}|${events.map((e) => `${e.start}${e.title}${e.joinUrl}${e.rsvp}`).join("|")}`;
+      const k = `${c.error}|${events.map((e) => `${e.start}${e.title}${e.joinUrl}`).join("|")}`;
       if (k !== key) {
         key = k;
         clear(list);
@@ -409,13 +381,6 @@ function buildCalendar(actions: ViewActions): ViewHost {
                 roundBtn(ICONS.clipboard, "Copy meeting link", () => void Live.copyClip(e.joinUrl!)),
                 btn("Join", "primary", () => actions.openUrl(e.joinUrl!))) : null,
             ));
-            if (e.rsvp === "pending") {
-              const answer = (accept: boolean) => void calendarRsvp(e.id, accept).catch((err) =>
-                Live.setFlash({ icon: "cal", color: "#f4505e", title: "RSVP failed", sub: String(err).replace(/^Error:\s*/, ""), view: "calendar" }, 8000));
-              list.append(h("div", { class: "lv-row-acts" },
-                btn("Accept", "primary", () => answer(true)),
-                btn("Decline", "secondary", () => answer(false))));
-            }
           }
         }
       }
@@ -428,7 +393,49 @@ function buildCalendar(actions: ViewActions): ViewHost {
 
 function buildFiles(): ViewHost {
   const list = h("div", { class: "lv-list scroll" });
-  const { el } = shell(list);
+  const tidyMeta = h("span", { class: "lv-meta", text: "Organize loose Downloads by type" });
+  const tidyBtns = h("div", { class: "lv-row-acts" });
+  const tidyBar = h("div", { class: "lv-bar" }, tidyMeta, tidyBtns);
+  let pendingPlan: { name: string; from: string; to: string; category: string }[] = [];
+  let canUndo = false;
+
+  const renderTidyBar = () => {
+    clear(tidyBtns);
+    if (pendingPlan.length) {
+      tidyMeta.textContent = `Move ${pendingPlan.length} file${pendingPlan.length === 1 ? "" : "s"} into subfolders?`;
+      tidyBtns.append(
+        btn("Apply", "primary", () => {
+          void Bridge.filesTidyApply(pendingPlan).then((n) => {
+            pendingPlan = [];
+            canUndo = n > 0;
+            tidyMeta.textContent = `Moved ${n} file${n === 1 ? "" : "s"}`;
+            renderTidyBar();
+          });
+        }),
+        btn("Cancel", "secondary", () => { pendingPlan = []; tidyMeta.textContent = "Organize loose Downloads by type"; renderTidyBar(); }),
+      );
+      return;
+    }
+    tidyBtns.append(btn("Tidy Downloads", "secondary", () => {
+      void Bridge.filesTidyPlan().then((plan) => {
+        pendingPlan = plan ?? [];
+        if (!pendingPlan.length) tidyMeta.textContent = "Downloads already tidy";
+        renderTidyBar();
+      });
+    }));
+    if (canUndo) {
+      tidyBtns.append(btn("Undo", "secondary", () => {
+        void Bridge.filesTidyUndo().then((n) => {
+          canUndo = false;
+          tidyMeta.textContent = `Restored ${n} file${n === 1 ? "" : "s"}`;
+          renderTidyBar();
+        });
+      }));
+    }
+  };
+  renderTidyBar();
+
+  const { el } = shell(tidyBar, list);
   let key: string | null = null;
   const rows = new Map<string, { meta: HTMLElement; fill: HTMLElement; bar: HTMLElement }>();
   return {
@@ -473,13 +480,11 @@ function buildFiles(): ViewHost {
         const r = rows.get(i.id);
         if (!r) continue;
         const kind = i.kind === "render" ? "Render" : "Download";
-        const summary = summarizeProgress(i.bytes, i.totalBytes, i.speed, i.done);
-        const etaPart = !i.done && summary.etaFormatted ? ` · ${summary.etaFormatted}` : "";
         r.meta.textContent = i.done
           ? `${kind} finished · ${fmtBytes(i.bytes)}`
-          : `${kind} · ${fmtBytes(i.bytes)}${i.totalBytes ? ` of ${fmtBytes(i.totalBytes)}` : ""} · ${fmtBytes(i.speed)}/s${etaPart}`;
-        r.bar.classList.toggle("indeterminate", !i.done && summary.pct == null);
-        r.fill.style.width = summary.pct != null ? `${summary.pct}%` : "";
+          : `${kind} · ${fmtBytes(i.bytes)}${i.totalBytes ? ` of ${fmtBytes(i.totalBytes)}` : ""} · ${fmtBytes(i.speed)}/s`;
+        r.bar.classList.toggle("indeterminate", !i.done && !i.totalBytes);
+        r.fill.style.width = i.done ? "100%" : i.totalBytes ? `${(i.bytes / i.totalBytes) * 100}%` : "";
       }
     },
   };
@@ -686,7 +691,7 @@ function buildClips(): ViewHost {
       if (ck !== colorKey) {
         colorKey = ck;
         swatches.replaceChildren(...Live.colors.map((c) => h("button", {
-          class: "lv-swatch", style: `background:${sanitizeColor(c.hex)}`, title: `${c.hex} — click to copy, right-click to remove`,
+          class: "lv-swatch", style: `background:${c.hex}`, title: `${c.hex} — click to copy, right-click to remove`,
           onclick: () => void Live.copyClip(c.hex),
           oncontextmenu: (e: Event) => { e.preventDefault(); Live.removeColor(c.hex); },
         })), ...(Live.colors.length ? [h("span", { class: "lv-meta", text: "Ctrl+Alt+C picks a colour" })] : []));

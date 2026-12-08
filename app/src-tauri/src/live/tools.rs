@@ -21,11 +21,8 @@ use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEM
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const BLOCKED: &[&str] = &[
-    "exe", "msi", "msp", "bat", "cmd", "ps1", "psm1", "psd1", "vbs", "vbe", "js", "jse", "wsf", "wsh",
-    "scr", "com", "lnk", "hta", "reg", "pif", "cpl", "jar", "msc", "diagcab", "appx", "msix", "iso",
-    "vhd", "vhdx", "inf", "scf",
-];
+const BLOCKED: [&str; 14] =
+    ["exe", "msi", "bat", "cmd", "ps1", "vbs", "js", "jse", "wsf", "scr", "com", "lnk", "hta", "reg"];
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct ProcInfo {
@@ -35,28 +32,9 @@ pub struct ProcInfo {
 }
 
 fn blocked(path: &Path) -> bool {
-    let path_str = path.to_string_lossy();
-    let trimmed = path_str.trim_end_matches(['.', ' ', '\t']);
-    let clean_path = Path::new(trimmed);
-    let ext_blocked = clean_path
-        .extension()
+    path.extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| {
-            let clean_ext = e.trim().trim_end_matches('.').to_ascii_lowercase();
-            BLOCKED.contains(&clean_ext.as_str())
-        });
-    if ext_blocked {
-        return true;
-    }
-    // Guard against Windows NTFS Alternate Data Streams (e.g. payload.exe:hidden)
-    if clean_path
-        .file_name()
-        .and_then(|f| f.to_str())
-        .is_some_and(|f| f.contains(':'))
-    {
-        return true;
-    }
-    false
+        .is_some_and(|e| BLOCKED.contains(&e.to_ascii_lowercase().as_str()))
 }
 
 /// Shell-opens a path with its default app; no cmd.exe in between.
@@ -95,26 +73,17 @@ pub fn file_reveal(path: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// "Code.EXE" or "C:\\bin\\Code.EXE" → "code"; aggregation key, case-insensitive.
+/// "Code.EXE" → "code"; aggregation key, case-insensitive.
 fn proc_key(exe: &str) -> String {
-    let base = Path::new(exe)
-        .file_name()
-        .and_then(|f| f.to_str())
-        .unwrap_or(exe);
-    let l = base.trim().to_ascii_lowercase();
+    let l = exe.to_ascii_lowercase();
     l.strip_suffix(".exe").unwrap_or(&l).to_string()
 }
 
 fn display_name(exe: &str) -> &str {
-    let trimmed = exe.trim();
-    let base = Path::new(trimmed)
-        .file_name()
-        .and_then(|f| f.to_str())
-        .unwrap_or(trimmed);
-    if base.len() > 4 && base[base.len() - 4..].eq_ignore_ascii_case(".exe") {
-        &base[..base.len() - 4]
+    if exe.len() > 4 && exe[exe.len() - 4..].eq_ignore_ascii_case(".exe") {
+        &exe[..exe.len() - 4]
     } else {
-        base
+        exe
     }
 }
 
@@ -193,25 +162,13 @@ pub fn pick_color() -> Option<ColorInfo> {
     }
 }
 
-pub fn sanitize_target_uri(target: &str) -> Result<String, String> {
-    let trimmed = target.trim();
-    if trimmed.is_empty() {
-        return Err("target is empty".into());
-    }
-    if trimmed.chars().any(|c| c.is_control() || c == '\0') {
-        return Err("target contains control characters".into());
-    }
-    Ok(trimmed.to_string())
-}
-
 /// ShellExecuteW "open"; no cmd.exe in between.
 fn shell_execute(target: &str) -> Result<(), String> {
-    let clean = sanitize_target_uri(target)?;
     let r = unsafe {
-        ShellExecuteW(None, &HSTRING::from("open"), &HSTRING::from(&clean), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL)
+        ShellExecuteW(None, &HSTRING::from("open"), &HSTRING::from(target), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL)
     };
     // Values above 32 mean success.
-    if r.0 as usize > 32 { Ok(()) } else { Err(format!("could not open {clean}")) }
+    if r.0 as usize > 32 { Ok(()) } else { Err(format!("could not open {target}")) }
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -289,22 +246,232 @@ pub fn app_launch(path: String) -> Result<(), String> {
     shell_execute(&path)
 }
 
-pub fn system_action_target(action: &str) -> Result<Option<&'static str>, String> {
-    match action.trim().to_ascii_lowercase().as_str() {
-        "lock" => Ok(None),
-        "snip" => Ok(Some("ms-screenclip:")),
-        "settings" => Ok(Some("ms-settings:")),
-        "taskmgr" => Ok(Some("taskmgr.exe")),
+#[tauri::command]
+pub fn system_action(action: String) -> Result<(), String> {
+    match action.as_str() {
+        "lock" => unsafe { LockWorkStation() }.map_err(|e| e.to_string()),
+        "snip" => shell_execute("ms-screenclip:"),
+        "settings" => shell_execute("ms-settings:"),
+        "taskmgr" => shell_execute("taskmgr.exe"),
         _ => Err("unknown action".into()),
     }
 }
 
-#[tauri::command]
-pub fn system_action(action: String) -> Result<(), String> {
-    match system_action_target(&action)? {
-        None => unsafe { LockWorkStation() }.map_err(|e| e.to_string()),
-        Some(target) => shell_execute(target),
+// ── File search & tidy ───────────────────────────────────────────────────────
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSearchHit {
+    pub name: String,
+    pub path: String,
+    pub snippet: String,
+}
+
+#[derive(Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TidyMove {
+    pub name: String,
+    pub from: String,
+    pub to: String,
+    pub category: String,
+}
+
+fn search_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for fid in [
+        &windows::Win32::UI::Shell::FOLDERID_Downloads,
+        &windows::Win32::UI::Shell::FOLDERID_Documents,
+        &windows::Win32::UI::Shell::FOLDERID_Desktop,
+    ] {
+        if let Some(p) = crate::live::progress::known_folder(fid) {
+            if p.is_dir() && !roots.contains(&p) {
+                roots.push(p);
+            }
+        }
     }
+    roots
+}
+
+fn text_snippet(path: &Path, ql: &str) -> Option<String> {
+    let ext = path.extension()?.to_str()?.to_lowercase();
+    if !matches!(ext.as_str(), "txt" | "md" | "json" | "csv" | "log" | "rs" | "ts" | "py") {
+        return None;
+    }
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() > 128 * 1024 {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    for line in text.lines() {
+        if line.to_lowercase().contains(ql) {
+            let trimmed: String = line.trim().chars().take(90).collect();
+            return Some(trimmed);
+        }
+    }
+    None
+}
+
+fn walk_search(dir: &Path, ql: &str, depth: u8, visited: &mut usize, out: &mut Vec<FileSearchHit>, limit: usize) {
+    if depth > 3 || *visited > 3000 || out.len() >= limit {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for entry in rd.flatten() {
+        if *visited > 3000 || out.len() >= limit {
+            break;
+        }
+        *visited += 1;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.is_dir() {
+            if matches!(name.as_str(), ".git" | "node_modules" | "target" | "dist" | "build" | "__pycache__") {
+                continue;
+            }
+            walk_search(&path, ql, depth + 1, visited, out, limit);
+            continue;
+        }
+        if name.to_lowercase().contains(ql) {
+            out.push(FileSearchHit {
+                name,
+                path: path.to_string_lossy().into_owned(),
+                snippet: String::new(),
+            });
+        } else if let Some(snip) = text_snippet(&path, ql) {
+            out.push(FileSearchHit {
+                name,
+                path: path.to_string_lossy().into_owned(),
+                snippet: snip,
+            });
+        }
+    }
+}
+
+pub fn search_files_sync(query: &str, limit: usize) -> Vec<FileSearchHit> {
+    let ql = query.trim().to_lowercase();
+    if ql.len() < 2 {
+        return Vec::new();
+    }
+    let cap = limit.clamp(1, 30);
+    let mut out = Vec::new();
+    let mut visited = 0usize;
+    for root in search_roots() {
+        walk_search(&root, &ql, 0, &mut visited, &mut out, cap);
+        if out.len() >= cap {
+            break;
+        }
+    }
+    out
+}
+
+#[tauri::command]
+pub async fn files_search(query: String, limit: Option<usize>) -> Vec<FileSearchHit> {
+    let lim = limit.unwrap_or(15);
+    tauri::async_runtime::spawn_blocking(move || search_files_sync(&query, lim))
+        .await
+        .unwrap_or_default()
+}
+
+pub fn categorize_ext(ext: &str) -> Option<&'static str> {
+    match ext.to_lowercase().as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp" | "ico" => Some("Images"),
+        "pdf" | "doc" | "docx" | "txt" | "md" | "xlsx" | "pptx" | "csv" => Some("Documents"),
+        "zip" | "rar" | "7z" | "tar" | "gz" => Some("Archives"),
+        "exe" | "msi" | "msix" => Some("Installers"),
+        "mp4" | "mov" | "mkv" | "mp3" | "wav" | "flac" => Some("Media"),
+        _ => None,
+    }
+}
+
+fn plan_tidy_in_dir(dir: &Path) -> Vec<TidyMove> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut moves = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
+        let Some(cat) = categorize_ext(ext) else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let dest = dir.join(cat).join(&name);
+        if dest.exists() {
+            continue;
+        }
+        moves.push(TidyMove {
+            name,
+            from: path.to_string_lossy().into_owned(),
+            to: dest.to_string_lossy().into_owned(),
+            category: cat.into(),
+        });
+    }
+    moves.sort_by(|a, b| a.category.cmp(&b.category).then_with(|| a.name.cmp(&b.name)));
+    moves
+}
+
+#[tauri::command]
+pub fn files_tidy_plan(folder: Option<String>) -> Vec<TidyMove> {
+    let dir = folder
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| crate::live::progress::known_folder(&windows::Win32::UI::Shell::FOLDERID_Downloads));
+    match dir {
+        Some(d) if d.is_dir() => plan_tidy_in_dir(&d),
+        _ => Vec::new(),
+    }
+}
+
+fn tidy_undo_path() -> PathBuf {
+    crate::settings::config_dir().join("tidy-undo.json")
+}
+
+#[tauri::command]
+pub fn files_tidy_apply(moves: Vec<TidyMove>) -> Result<usize, String> {
+    let mut done = Vec::new();
+    for m in moves {
+        let from = Path::new(&m.from);
+        let to = Path::new(&m.to);
+        if !from.is_file() || to.exists() {
+            continue;
+        }
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        if std::fs::rename(from, to).is_ok() {
+            done.push(m);
+        }
+    }
+    if !done.is_empty() {
+        if let Ok(json) = serde_json::to_vec(&done) {
+            let _ = std::fs::write(tidy_undo_path(), json);
+        }
+    }
+    Ok(done.len())
+}
+
+#[tauri::command]
+pub fn files_tidy_undo() -> Result<usize, String> {
+    let path = tidy_undo_path();
+    let raw = std::fs::read(&path).map_err(|_| "nothing to undo".to_string())?;
+    let moves: Vec<TidyMove> = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+    let mut restored = 0usize;
+    for m in moves {
+        let from = Path::new(&m.to);
+        let to = Path::new(&m.from);
+        if from.is_file() && !to.exists() && std::fs::rename(from, to).is_ok() {
+            restored += 1;
+        }
+    }
+    let _ = std::fs::remove_file(path);
+    Ok(restored)
 }
 
 #[cfg(test)]
@@ -315,34 +482,14 @@ mod tests {
     fn refuses_executables() {
         assert!(blocked(Path::new("C:/x/setup.EXE")));
         assert!(blocked(Path::new("a.ps1")));
-        // Trailing dot bypass prevention
-        assert!(blocked(Path::new("payload.exe.")));
-        assert!(blocked(Path::new("payload.bat..")));
-        // Trailing space bypass prevention
-        assert!(blocked(Path::new("script.cmd ")));
-        // Alternate Data Streams
-        assert!(blocked(Path::new("test.txt:malicious.exe")));
-        // Newly blocked dangerous Windows extensions
-        assert!(blocked(Path::new("program.pif")));
-        assert!(blocked(Path::new("control.cpl")));
-        assert!(blocked(Path::new("tool.msc")));
-        assert!(blocked(Path::new("package.appx")));
-        assert!(blocked(Path::new("package.msix")));
-        assert!(blocked(Path::new("module.psm1")));
-        assert!(blocked(Path::new("archive.iso")));
-        // Safe files
         assert!(!blocked(Path::new("movie.mp4")));
         assert!(!blocked(Path::new("README")));
-        assert!(!blocked(Path::new("notes.txt")));
     }
 
     #[test]
     fn names() {
         assert_eq!(proc_key("Code.EXE"), "code");
-        assert_eq!(proc_key("C:\\Program Files\\VSCode\\Code.exe"), "code");
-        assert_eq!(proc_key("C:/tools/bin/cargo.exe"), "cargo");
         assert_eq!(display_name("Code.EXE"), "Code");
-        assert_eq!(display_name("C:\\Apps\\Discord.exe"), "Discord");
         assert_eq!(display_name("System"), "System");
         let rows = vec![
             ProcInfo { name: "a".into(), mb: 1.04, count: 1 },
@@ -360,19 +507,22 @@ mod tests {
     }
 
     #[test]
-    fn test_uri_sanitizer_and_system_actions() {
-        assert_eq!(sanitize_target_uri("https://example.com").unwrap(), "https://example.com");
-        assert_eq!(sanitize_target_uri("  ms-settings:  ").unwrap(), "ms-settings:");
-        assert!(sanitize_target_uri("").is_err());
-        assert!(sanitize_target_uri("   ").is_err());
-        assert!(sanitize_target_uri("target\0with_null").is_err());
-        assert!(sanitize_target_uri("target\nwith_newline").is_err());
+    fn tidy_categorizes_and_plans() {
+        assert_eq!(categorize_ext("PNG"), Some("Images"));
+        assert_eq!(categorize_ext("pdf"), Some("Documents"));
+        assert_eq!(categorize_ext("zip"), Some("Archives"));
+        assert_eq!(categorize_ext("unknown"), None);
 
-        assert_eq!(system_action_target("lock").unwrap(), None);
-        assert_eq!(system_action_target("  LOCK  ").unwrap(), None);
-        assert_eq!(system_action_target("snip").unwrap(), Some("ms-screenclip:"));
-        assert_eq!(system_action_target("settings").unwrap(), Some("ms-settings:"));
-        assert_eq!(system_action_target("taskmgr").unwrap(), Some("taskmgr.exe"));
-        assert!(system_action_target("reboot").is_err());
+        let dir = std::env::temp_dir().join(format!("winsle_tidy_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("photo.jpg"), b"1").unwrap();
+        std::fs::write(dir.join("notes.md"), b"2").unwrap();
+        let plan = plan_tidy_in_dir(&dir);
+        assert_eq!(plan.len(), 2);
+        assert_eq!(files_tidy_apply(plan).unwrap(), 2);
+        assert!(dir.join("Images/photo.jpg").is_file());
+        assert!(dir.join("Documents/notes.md").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

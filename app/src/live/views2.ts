@@ -14,20 +14,15 @@ import type { AppEntry, DayUsage } from "./types";
 import { empty, roundBtn, shell } from "./views";
 import { evaluate, convert } from "./calc";
 import { Agent } from "./agent";
-import { coachPanel } from "./coach";
 import { answerBubble } from "./views3";
-import {
-  DEV_STATUS_MAP,
-  getDevStatusDisplay,
-  formatContextBar,
-  calcDevStatsSummary,
-} from "./view-utils.js";
 
-export {
-  DEV_STATUS_MAP,
-  getDevStatusDisplay,
-  formatContextBar,
-  calcDevStatsSummary,
+const STATUS: Record<string, { text: string; cls: string }> = {
+  thinking: { text: "Thinking", cls: "think" },
+  working: { text: "Working", cls: "work" },
+  waiting: { text: "Needs you", cls: "wait" },
+  done: { text: "Done", cls: "done" },
+  error: { text: "Error", cls: "err" },
+  idle: { text: "Idle", cls: "idle" },
 };
 
 function chip(cls = ""): { el: HTMLElement; set(text: string | null, title?: string): void } {
@@ -49,7 +44,7 @@ function buildDev(): ViewHost {
   const status = h("span", { class: "dv-status" });
   const clock = h("span", { class: "dv-clock" });
   const histBtn = h("button", { class: "lv-link", text: "History" });
-  const copyBtn = roundBtn(ICONS.copy, "Copy Claude's last reply", async () => {
+  const copyBtn = roundBtn(ICONS.copy, "Copy ai_assistant's last reply", async () => {
     const ok = await Dev.copyReply();
     copyBtn.classList.toggle("ok", ok);
     window.setTimeout(() => copyBtn.classList.remove("ok"), 1200);
@@ -74,7 +69,7 @@ function buildDev(): ViewHost {
     prompt, now,
     h("div", { class: "dv-chips" }, steps.el, files.el, cmds.el, fails.el, agents.el, ctx, model.el),
     list, reply);
-  const none = empty("No coding session yet.", "Start Claude Code (terminal or VS Code) or Antigravity — every step shows up here with timing, files and context use.");
+  const none = empty("No coding session yet.", "Start ai_assistant Code (terminal or VS Code) or Antigravity — every step shows up here with timing, files and context use.");
   const { el } = shell(
     h("div", { class: "dv-head" }, name, status, clock, h("span", { class: "grow" }), histBtn, copyBtn, codeBtn),
     live, none);
@@ -98,7 +93,7 @@ function buildDev(): ViewHost {
       none.style.display = !s && !showHistory ? "" : "none";
       copyBtn.style.display = codeBtn.style.display = s ? "" : "none";
       name.textContent = showHistory ? "Recent turns" : s?.project ?? "Coding";
-      const st = getDevStatusDisplay(s?.status);
+      const st = STATUS[s?.status ?? "idle"];
       status.textContent = showHistory ? "" : st.text;
       status.className = `dv-status ${showHistory ? "hide" : st.cls}`;
       clock.textContent = s && !showHistory ? fmtDuration(Dev.elapsed()) : "";
@@ -143,7 +138,7 @@ function buildDev(): ViewHost {
         ctxFill.style.background = pct >= 80 ? "var(--red)" : pct >= 60 ? "var(--amber)" : "var(--green-2)";
         ctxText.textContent = `${fmtTokens(s.stats.contextTokens)} / ${fmtTokens(contextWindow(s.stats.model, s.stats.contextTokens))}`;
       }
-      model.set(s.stats?.model ? s.stats.model.replace(/^claude-/, "") : null);
+      model.set(s.stats?.model ? s.stats.model.replace(/^ai_assistant-/, "") : null);
       reply.style.display = s.stats?.lastText && (s.status === "done" || s.status === "error") ? "" : "none";
       reply.textContent = s.stats?.lastText ?? "";
 
@@ -186,7 +181,7 @@ export function buildDevMini(open: () => void): { el: HTMLElement; sync(): void 
       const s = Dev.session;
       if (!s) return;
       name.textContent = s.project;
-      const st = getDevStatusDisplay(s.status);
+      const st = STATUS[s.status];
       status.textContent = st.text;
       status.className = `dv-status ${st.cls}`;
       const cur = Dev.current();
@@ -258,6 +253,9 @@ function buildPalette(actions: ViewActions): ViewHost {
 
   let apps: AppEntry[] = [];
   let items: Item[] = [];
+  let fileHits: { name: string; path: string; snippet: string }[] = [];
+  let fileQuery = "";
+  let fileTimer = 0;
   let sel = 0;
 
   const go = (v: IslandViewName) => () => actions.setView(v);
@@ -334,6 +332,32 @@ function buildPalette(actions: ViewActions): ViewHost {
     const lockTitle = Live.locked ? "Unlock island" : "Lock island (ghost mode)";
     if (fuzzy(lockTitle, ql) || "ghost".startsWith(ql)) scored.push([40, { icon: ICONS.lock, title: lockTitle, sub: "Ctrl+Alt+L", run: () => { window.dispatchEvent(new CustomEvent("winsle-lock")); } }]);
     if (fuzzy("Do not disturb", ql)) scored.push([40, { icon: ICONS.moon, title: Live.dnd ? "Turn off do not disturb" : "Do not disturb", sub: "Notifications", run: () => Live.setDnd(!Live.dnd) }]);
+    const snipSc = Math.max(fuzzy("Snip & Ask region screen", ql), "snip".startsWith(ql) ? 55 : 0);
+    if (snipSc) scored.push([snipSc, { icon: ICONS.sparkle, title: "Snip & Ask", sub: "Ctrl+Alt+S · Circle or drag region", run: () => { void Bridge.snipOpen(); } }]);
+    const dictSc = Math.max(fuzzy("Dictate voice Dictator mic", ql), "dictat".startsWith(ql) ? 55 : 0);
+    if (dictSc) scored.push([dictSc, { icon: ICONS.mic, title: "Dictate (via Dictator)", sub: "Ctrl+Alt+D · Link to Dictator", stay: true, run: () => {
+      void Bridge.dictatorTrigger()
+        .then((msg) => answer.show({ text: msg, did: ["Dictator"], ai: false }))
+        .catch((err) => answer.show({ text: String(err).replace(/^Error:\s*/, ""), did: [], ai: false }));
+    } }]);
+    const fm = /^(?:f|find)\s+(.+)$/i.exec(q);
+    if (fm && fm[1].trim().length >= 2) {
+      const term = fm[1].trim();
+      if (term !== fileQuery) {
+        fileQuery = term;
+        window.clearTimeout(fileTimer);
+        fileTimer = window.setTimeout(() => {
+          void Bridge.filesSearch(term, 10).then((hits) => {
+            if (fileQuery !== term) return;
+            fileHits = hits ?? [];
+            render();
+          });
+        }, 120);
+      }
+      for (const h0 of fileHits) {
+        out.push({ icon: ICONS.doc, title: h0.name, sub: h0.snippet || h0.path, run: () => Bridge.fileOpen(h0.path) });
+      }
+    }
     for (const c of Live.clips) {
       if (ql.length >= 2 && c.text.toLowerCase().includes(ql)) {
         scored.push([20, { icon: ICONS.clipboard, title: c.text, sub: `Clipboard · ${fmtAgo(c.time)}`, stay: true, run: () => Live.copyClip(c.text) }]);
@@ -433,8 +457,7 @@ function buildUsage(): ViewHost {
   const sub = h("span", { class: "lv-meta" });
   const week = h("div", { class: "us-week" });
   const list = h("div", { class: "lv-list scroll us-list" });
-  const coach = coachPanel();
-  const { el } = shell(h("div", { class: "us-head" }, h("div", { class: "lv-col" }, total, sub), week), list, coach.el);
+  const { el } = shell(h("div", { class: "us-head" }, h("div", { class: "lv-col" }, total, sub), week), list);
   el.classList.add("us");
   let days: DayUsage[] = [];
   let daysAt = 0;
@@ -443,7 +466,6 @@ function buildUsage(): ViewHost {
     el,
     sync() {
       void Live.loadUsage();
-      coach.sync();
       if (performance.now() - daysAt > 120_000 || !daysAt) {
         daysAt = performance.now();
         void Bridge.usageDays(7).then((d) => { days = d ?? []; key = ""; State.notify(); });
