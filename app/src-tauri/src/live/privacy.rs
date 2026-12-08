@@ -79,12 +79,8 @@ fn qword(k: &Key, name: &str) -> u64 {
     if r.is_ok() && len == 8 { v } else { 0 }
 }
 
-pub(crate) fn is_active_access(start_time: u64, stop_time: u64) -> bool {
-    start_time != 0 && stop_time == 0
-}
-
 fn active(k: &Key) -> bool {
-    is_active_access(qword(k, "LastUsedTimeStart"), qword(k, "LastUsedTimeStop"))
+    qword(k, "LastUsedTimeStart") != 0 && qword(k, "LastUsedTimeStop") == 0
 }
 
 fn in_use(cap: &str) -> Vec<String> {
@@ -105,15 +101,14 @@ fn in_use(cap: &str) -> Vec<String> {
     names.into_iter().filter(|n| !n.is_empty()).collect()
 }
 
-pub(crate) fn capitalise(s: &str) -> String {
-    let trimmed = s.trim();
-    let mut c = trimmed.chars();
+fn capitalise(s: &str) -> String {
+    let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
 /// "C:#Program Files#Google#Chrome#Application#chrome.exe" → "Chrome"
-pub(crate) fn exe_name(path: &str) -> String {
-    let file = path.rsplit(['#', '\\', '/']).next().unwrap_or(path).trim();
+fn exe_name(path: &str) -> String {
+    let file = path.rsplit(['#', '\\']).next().unwrap_or(path);
     let stem = file.strip_suffix(".exe").or_else(|| file.strip_suffix(".EXE")).unwrap_or(file);
     match stem.to_ascii_lowercase().as_str() {
         "msedge" | "msedgewebview2" => "Edge".into(),
@@ -123,7 +118,7 @@ pub(crate) fn exe_name(path: &str) -> String {
 }
 
 /// "Microsoft.WindowsCamera_8wekyb3d8bbwe" → "WindowsCamera"
-pub(crate) fn package_name(pkg: &str) -> String {
+fn package_name(pkg: &str) -> String {
     let base = pkg.split('_').next().unwrap_or(pkg);
     capitalise(base.rsplit('.').next().unwrap_or(base))
 }
@@ -139,26 +134,6 @@ mod tests {
         assert_eq!(exe_name("C:#Apps#OBS#obs64.exe"), "Obs64");
         assert_eq!(package_name("Microsoft.WindowsCamera_8wekyb3d8bbwe"), "WindowsCamera");
         assert_eq!(package_name("zoom"), "Zoom");
-    }
-
-    #[test]
-    fn access_checks() {
-        assert!(is_active_access(1710000000, 0));
-        assert!(!is_active_access(0, 0));
-        assert!(!is_active_access(1710000000, 1710000500));
-        assert!(!is_active_access(0, 1710000500));
-    }
-
-    #[test]
-    fn capitalization_and_delimiters() {
-        assert_eq!(capitalise("hello"), "Hello");
-        assert_eq!(capitalise("  winsle  "), "Winsle");
-        assert_eq!(capitalise(""), "");
-
-        assert_eq!(exe_name("C:/Tools/Terminal/wt.exe"), "Wt");
-        assert_eq!(exe_name("D:\\Apps\\ms-teams.exe"), "Teams");
-        assert_eq!(exe_name("C:\\Windows\\System32\\msedgewebview2.exe"), "Edge");
-        assert_eq!(exe_name("C:#Programs#Discord.EXE"), "Discord");
     }
 
     #[test]

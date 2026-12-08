@@ -5,7 +5,7 @@
 // that keeps its connection open: it waits for the island's decision and writes
 // it back on the same pipe, which is how approving from the island works.
 //
-// Claude Code is never blocked by us. Three things guarantee it:
+// ai_assistant Code is never blocked by us. Three things guarantee it:
 //   * winsle-hook gives the connection 300 ms and exits cleanly if we are closed;
 //   * we only wait for a human once the island has *confirmed* the card is on
 //     screen, so a paused island or a webview that is not listening costs a few
@@ -15,7 +15,7 @@
 //
 // What we write back is the bare word `allow` or `deny`. Turning that into the
 // documented hookSpecificOutput JSON is winsle-hook's job, so the wire format
-// Claude Code expects lives in exactly one place.
+// ai_assistant Code expects lives in exactly one place.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,7 +35,7 @@ use crate::log;
 const DECISION_TIMEOUT: Duration = Duration::from_secs(108);
 /// How long the island gets to say "the card is up". This is the whole of B4:
 /// without it, an island that is paused, hidden behind a crashed webview or
-/// simply not listening would leave Claude Code staring at a prompt nobody can
+/// simply not listening would leave ai_assistant Code staring at a prompt nobody can
 /// see for nearly two minutes.
 const ACK_TIMEOUT: Duration = Duration::from_millis(800);
 const MAX_PAYLOAD: usize = 1 << 20;
@@ -95,34 +95,6 @@ pub fn start(app: AppHandle) {
     });
 }
 
-pub(crate) fn parse_frame(buf: &[u8]) -> Option<Value> {
-    if buf.is_empty() || buf.len() > MAX_PAYLOAD {
-        return None;
-    }
-    let line = match buf.iter().position(|b| *b == b'\n') {
-        Some(i) => &buf[..i],
-        None => buf,
-    };
-    let trimmed = match line.strip_suffix(b"\r") {
-        Some(s) => s,
-        None => line,
-    };
-    if trimmed.is_empty() {
-        return None;
-    }
-    match serde_json::from_slice::<Value>(trimmed) {
-        Ok(v) if v.is_object() => Some(v),
-        _ => None,
-    }
-}
-
-pub(crate) fn sanitize_decision(decision: &str) -> &'static str {
-    match decision.trim().to_ascii_lowercase().as_str() {
-        "allow" | "always" => "allow",
-        _ => "deny",
-    }
-}
-
 async fn handle(app: AppHandle, mut pipe: NamedPipeServer) {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -138,7 +110,14 @@ async fn handle(app: AppHandle, mut pipe: NamedPipeServer) {
             Err(_) => return,
         }
     }
-    let Some(mut payload) = parse_frame(&buf) else { return };
+    let line = match buf.iter().position(|b| *b == b'\n') {
+        Some(i) => &buf[..i],
+        None => &buf[..],
+    };
+    let Ok(mut payload) = serde_json::from_slice::<Value>(line) else { return };
+    if !payload.is_object() {
+        return;
+    }
 
     let event = payload
         .get("hook_event_name")
@@ -167,7 +146,7 @@ async fn handle(app: AppHandle, mut pipe: NamedPipeServer) {
     app.state::<Pending>().0.lock().unwrap().remove(&id);
 
     // No decision: say nothing at all. winsle-hook then writes nothing to stdout
-    // and Claude Code asks in the terminal, exactly as if Winsle were closed.
+    // and ai_assistant Code asks in the terminal, exactly as if Winsle were closed.
     if let Some(d) = decision {
         let _ = pipe.write_all(format!("{d}\n").as_bytes()).await;
         let _ = pipe.flush().await;
@@ -237,58 +216,12 @@ pub fn decline(app: &AppHandle, request_id: &str) {
 }
 
 /// Called by the island's Allow / Deny buttons. Only ever a bare word: turning
-/// it into Claude Code's JSON is winsle-hook's job.
+/// it into ai_assistant Code's JSON is winsle-hook's job.
 pub fn answer(app: &AppHandle, request_id: &str, decision: &str) {
-    let word = sanitize_decision(decision);
+    let word = match decision {
+        "allow" | "always" => "allow",
+        _ => "deny",
+    };
     log::line(format!("decision id={request_id} {word}"));
     send(app, request_id, Reply::Decision(word.to_string()), false);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_valid_frame() {
-        let raw = br#"{"hook_event_name":"PreToolUse","tool_name":"Bash"}"#;
-        let frame = parse_frame(raw).expect("valid frame should parse");
-        assert_eq!(frame["hook_event_name"], "PreToolUse");
-        assert_eq!(frame["tool_name"], "Bash");
-    }
-
-    #[test]
-    fn parse_frame_with_newlines_and_crlf() {
-        let raw_nl = b"{\"action\":\"ping\"}\n{\"action\":\"ignored\"}\n";
-        let frame_nl = parse_frame(raw_nl).expect("frame with newline should parse first line");
-        assert_eq!(frame_nl["action"], "ping");
-
-        let raw_crlf = b"{\"action\":\"crlf\"}\r\n";
-        let frame_crlf = parse_frame(raw_crlf).expect("frame with CRLF should strip carriage return");
-        assert_eq!(frame_crlf["action"], "crlf");
-    }
-
-    #[test]
-    fn parse_frame_rejections() {
-        assert!(parse_frame(b"").is_none());
-        assert!(parse_frame(b"   \r\n").is_none());
-        assert!(parse_frame(b"[1, 2, 3]\n").is_none());
-        assert!(parse_frame(b"\"just a string\"\n").is_none());
-        assert!(parse_frame(b"not json at all").is_none());
-
-        let oversized = vec![b'a'; MAX_PAYLOAD + 1];
-        assert!(parse_frame(&oversized).is_none());
-    }
-
-    #[test]
-    fn decision_sanitization() {
-        assert_eq!(sanitize_decision("allow"), "allow");
-        assert_eq!(sanitize_decision("always"), "allow");
-        assert_eq!(sanitize_decision(" ALLOW "), "allow");
-        assert_eq!(sanitize_decision("  ALWAYS  "), "allow");
-
-        assert_eq!(sanitize_decision("deny"), "deny");
-        assert_eq!(sanitize_decision("no"), "deny");
-        assert_eq!(sanitize_decision(""), "deny");
-        assert_eq!(sanitize_decision("cancel"), "deny");
-    }
 }

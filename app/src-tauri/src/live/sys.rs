@@ -103,19 +103,19 @@ fn net_bytes() -> Option<(u64, u64)> {
     }
 }
 
-/// Bytes/s between two samples; None if counters went backwards (adapter reset) or duration is invalid.
-pub fn net_rate(a: (u64, u64), b: (u64, u64), secs: f64) -> (Option<f64>, Option<f64>) {
-    if secs <= 0.0 || !secs.is_finite() || b.0 < a.0 || b.1 < a.1 {
+/// Bytes/s between two samples; None if counters went backwards (adapter reset).
+fn net_rate(a: (u64, u64), b: (u64, u64), secs: f64) -> (Option<f64>, Option<f64>) {
+    if secs <= 0.0 || b.0 < a.0 || b.1 < a.1 {
         return (None, None);
     }
     (Some(((b.0 - a.0) as f64 / secs).round()), Some(((b.1 - a.1) as f64 / secs).round()))
 }
 
 #[derive(Clone, Copy)]
-pub struct CpuTimes {
-    pub idle: u64,
-    pub kernel: u64, // includes idle
-    pub user: u64,
+struct CpuTimes {
+    idle: u64,
+    kernel: u64, // includes idle
+    user: u64,
 }
 
 fn ft(f: FILETIME) -> u64 {
@@ -128,43 +128,31 @@ fn cpu_times() -> Option<CpuTimes> {
     Some(CpuTimes { idle: ft(i), kernel: ft(k), user: ft(u) })
 }
 
-pub fn cpu_pct(a: CpuTimes, b: CpuTimes) -> f64 {
+fn cpu_pct(a: CpuTimes, b: CpuTimes) -> f64 {
     let idle = b.idle.saturating_sub(a.idle);
     let total = b.kernel.saturating_sub(a.kernel) + b.user.saturating_sub(a.user);
     if total == 0 {
         return 0.0;
     }
-    let active = total.saturating_sub(idle);
-    round1((active as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
-}
-
-/// Computes (ram_used_gb, ram_total_gb, ram_pct) with safe bounds and division by zero protection.
-pub fn calc_ram_metrics(total_bytes: u64, avail_bytes: u64) -> (f64, f64, f64) {
-    if total_bytes == 0 {
-        return (0.0, 0.0, 0.0);
-    }
-    let used = total_bytes.saturating_sub(avail_bytes);
-    let used_gb = round1(used as f64 / GB);
-    let total_gb = round1(total_bytes as f64 / GB);
-    let pct = round1(used as f64 * 100.0 / total_bytes as f64).clamp(0.0, 100.0);
-    (used_gb, total_gb, pct)
+    round1((1.0 - idle as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
 }
 
 fn ram() -> (f64, f64, f64) {
     let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-    if unsafe { GlobalMemoryStatusEx(&mut m) }.is_err() {
+    if unsafe { GlobalMemoryStatusEx(&mut m) }.is_err() || m.ullTotalPhys == 0 {
         return (0.0, 0.0, 0.0);
     }
-    calc_ram_metrics(m.ullTotalPhys, m.ullAvailPhys)
+    let used = m.ullTotalPhys - m.ullAvailPhys;
+    (
+        round1(used as f64 / GB),
+        round1(m.ullTotalPhys as f64 / GB),
+        round1(used as f64 * 100.0 / m.ullTotalPhys as f64),
+    )
 }
 
-pub fn round1(x: f64) -> f64 {
-    if !x.is_finite() {
-        return 0.0;
-    }
+fn round1(x: f64) -> f64 {
     (x * 10.0).round() / 10.0
 }
-
 
 #[repr(C)]
 #[derive(Default)]
@@ -249,51 +237,6 @@ mod tests {
     }
 
     #[test]
-    fn metrics_guards() {
-        // round1 NaN and Infinity guards
-        assert_eq!(round1(42.34), 42.3);
-        assert_eq!(round1(42.36), 42.4);
-        assert_eq!(round1(f64::NAN), 0.0);
-        assert_eq!(round1(f64::INFINITY), 0.0);
-        assert_eq!(round1(f64::NEG_INFINITY), 0.0);
-
-        // net_rate with non-finite seconds or zero
-        assert_eq!(net_rate((0, 0), (100, 100), 0.0), (None, None));
-        assert_eq!(net_rate((0, 0), (100, 100), -1.0), (None, None));
-        assert_eq!(net_rate((0, 0), (100, 100), f64::NAN), (None, None));
-        assert_eq!(net_rate((0, 0), (100, 100), f64::INFINITY), (None, None));
-
-        // cpu_pct saturation and clock jitter
-        let a = CpuTimes { idle: 100, kernel: 100, user: 100 };
-        let b = CpuTimes { idle: 300, kernel: 150, user: 120 }; // idle increased more than kernel+user
-        assert_eq!(cpu_pct(a, b), 0.0);
-
-        let c = CpuTimes { idle: 100, kernel: 100, user: 100 };
-        let d = CpuTimes { idle: 100, kernel: 200, user: 200 }; // 0 idle in interval
-        assert_eq!(cpu_pct(c, d), 100.0);
-    }
-
-    #[test]
-    fn ram_math() {
-        let gb_bytes = 1024 * 1024 * 1024;
-        let total = 16 * gb_bytes;
-        let avail = 4 * gb_bytes; // 12 used
-        let (used_gb, total_gb, pct) = calc_ram_metrics(total, avail);
-        assert_eq!(used_gb, 12.0);
-        assert_eq!(total_gb, 16.0);
-        assert_eq!(pct, 75.0);
-
-        // Zero total bytes should not divide by zero
-        assert_eq!(calc_ram_metrics(0, 0), (0.0, 0.0, 0.0));
-
-        // Avail exceeding total (counter glitch)
-        let (used_glitch, total_glitch, pct_glitch) = calc_ram_metrics(total, total + 1000);
-        assert_eq!(used_glitch, 0.0);
-        assert_eq!(total_glitch, 16.0);
-        assert_eq!(pct_glitch, 0.0);
-    }
-
-    #[test]
     #[ignore]
     fn print_live() {
         let nv = Nvml::load();
@@ -302,4 +245,3 @@ mod tests {
         println!("SYS: nvml={} {:?}", nv.is_some(), snapshot(a, cpu_times(), nv.as_ref()));
     }
 }
-

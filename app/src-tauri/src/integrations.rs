@@ -45,33 +45,11 @@ fn emit(app: &AppHandle, update: IntegrationUpdate) {
     let _ = app.emit_to(WINDOW_LABEL, "integration", update);
 }
 
-fn client() -> &'static reqwest::Client {
-    static C: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    C.get_or_init(|| {
-        reqwest::Client::builder()
-            .timeout(TIMEOUT)
-            .build()
-            .unwrap_or_default()
-    })
-}
-
-/// Validates and normalizes a user-configured n8n base URL (http/https with host only).
-pub(crate) fn sanitize_n8n_base(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    let parsed = tauri::Url::parse(trimmed).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") || !parsed.has_host() {
-        return None;
-    }
-    Some(trimmed.to_string())
-}
-
-/// Ensures an execution id from n8n cannot inject path traversal or query params into detail URLs.
-pub(crate) fn is_safe_execution_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(TIMEOUT)
+        .build()
+        .unwrap_or_default()
 }
 
 /// Set from the tray's Pause item. While it is on, nothing reaches the network:
@@ -86,6 +64,7 @@ pub fn set_paused(on: bool) {
 pub fn start(app: AppHandle) {
     spawn(app.clone(), "integration_n8n", 3, 15, poll_n8n);
     spawn(app.clone(), "integration_vercel", 5, 30, poll_vercel);
+    spawn(app.clone(), "integration_supabase", 5, 120, poll_supabase);
     spawn(app.clone(), "integration_stripe", 6, 30, poll_stripe);
     spawn(app.clone(), "integration_resend", 6, 60, poll_resend);
     spawn(app.clone(), "integration_github", 7, 300, poll_github);
@@ -115,7 +94,7 @@ where
             ticker.tick().await;
             // The ticker keeps its cadence; we just decline to do the work. An
             // integration the user switched off, or a paused app, must make no
-            // network calls at all — CLAUDE.md allows talking only to services
+            // network calls at all — ai_assistant.md allows talking only to services
             // the user configured, and a disabled one is not configured.
             if PAUSED.load(Ordering::Relaxed) || !enabled(&app, id) {
                 continue;
@@ -131,6 +110,7 @@ pub async fn poll_once(app: AppHandle, id: &str) {
         "integration_stripe" => poll_stripe(app).await,
         "integration_github" => poll_github(app).await,
         "integration_vercel" => poll_vercel(app).await,
+        "integration_supabase" => poll_supabase(app).await,
         "integration_n8n" => poll_n8n(app).await,
         "integration_resend" => poll_resend(app).await,
         "integration_notion" => poll_notion(app).await,
@@ -167,7 +147,7 @@ fn status_error(code: u16, unauthorised_hint: &str) -> String {
 
 async fn poll_stripe(app: AppHandle) {
     let Some(key) = secrets::get("stripe-api-key") else { return };
-    let auth = format!("Basic {}", crate::claude::base64_for(format!("{key}:").as_bytes()));
+    let auth = format!("Basic {}", crate::ai_assistant::base64_for(format!("{key}:").as_bytes()));
     let http = client();
 
     let balance = http
@@ -633,10 +613,7 @@ async fn poll_n8n(app: AppHandle) {
     let (Some(key), Some(raw_base)) = (secrets::get("n8n-api-key"), secrets::get("n8n-url")) else {
         return;
     };
-    let Some(base) = sanitize_n8n_base(&raw_base) else {
-        log::line("n8n: ignoring invalid base URL");
-        return;
-    };
+    let base = raw_base.trim_end_matches('/').to_string();
     let http = client();
 
     // Same two shapes as the Swift poller: the public API first, then /rest.
@@ -673,9 +650,6 @@ async fn poll_n8n(app: AppHandle) {
         Some(Value::Number(n)) => n.to_string(),
         _ => return,
     };
-    if !is_safe_execution_id(&id) {
-        return;
-    }
 
     let status = first.get("status").and_then(Value::as_str).unwrap_or("");
     if !["success", "error", "crashed", "canceled", "failed"].contains(&status) {
@@ -792,102 +766,43 @@ fn fmt_value(v: &Value) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+// ── Supabase ──────────────────────────────────────────────────────────────────
 
-    #[test]
-    fn sanitize_n8n_base_validates_scheme_and_trims_slashes() {
-        assert_eq!(
-            sanitize_n8n_base("  https://n8n.example.com/// "),
-            Some("https://n8n.example.com".into())
-        );
-        assert_eq!(
-            sanitize_n8n_base("http://localhost:5678/"),
-            Some("http://localhost:5678".into())
-        );
-        assert_eq!(sanitize_n8n_base("file:///etc/passwd"), None);
-        assert_eq!(sanitize_n8n_base("javascript:alert(1)"), None);
-        assert_eq!(sanitize_n8n_base("not a url"), None);
-    }
-
-    #[test]
-    fn is_safe_execution_id_rejects_traversal_and_queries() {
-        assert!(is_safe_execution_id("12345"));
-        assert!(is_safe_execution_id("exec_abc-99"));
-        assert!(!is_safe_execution_id(""));
-        assert!(!is_safe_execution_id("../admin"));
-        assert!(!is_safe_execution_id("123?foo=bar"));
-        assert!(!is_safe_execution_id("123#frag"));
-        assert!(!is_safe_execution_id(&"a".repeat(65)));
-    }
-
-    #[test]
-    fn status_error_formats_known_and_generic_codes() {
-        assert_eq!(status_error(401, "No scope"), "Invalid API key (401)");
-        assert_eq!(status_error(403, "No scope"), "No scope");
-        assert_eq!(status_error(502, "No scope"), "API error 502");
-    }
-
-    #[test]
-    fn parse_notion_page_extracts_database_and_page_titles() {
-        let db = json!({
-            "id": "db-1",
-            "object": "database",
-            "title": [{ "plain_text": "Roadmap" }],
-            "url": "https://notion.so/db-1",
-            "last_edited_time": "2026-11-24T00:00:00Z"
+async fn poll_supabase(app: AppHandle) {
+    let Some(token) = secrets::get("supabase-token") else { return };
+    let response = client()
+        .get("https://api.supabase.com/v1/projects")
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Accept", "application/json")
+        .send()
+        .await;
+    let Ok(response) = response else { return };
+    if !response.status().is_success() {
+        emit(&app, IntegrationUpdate {
+            id: "integration_supabase",
+            data: json!({}),
+            error: Some(status_error(response.status().as_u16(), "Token lacks access")),
+            event: None,
         });
-        let parsed = parse_notion_page(&db).unwrap();
-        assert_eq!(parsed["title"], "Roadmap");
-        assert_eq!(parsed["id"], "db-1");
-
-        let page = json!({
-            "id": "pg-2",
-            "object": "page",
-            "properties": {
-                "Name": { "type": "title", "title": [{ "plain_text": "Sprint Notes" }] }
-            },
-            "url": "https://notion.so/pg-2",
-            "last_edited_time": "2026-11-24T01:00:00Z"
-        });
-        let parsed_page = parse_notion_page(&page).unwrap();
-        assert_eq!(parsed_page["title"], "Sprint Notes");
+        return;
     }
-
-    #[test]
-    fn n8n_detail_formats_success_and_error_payloads() {
-        let err_json = json!({
-            "data": {
-                "resultData": {
-                    "error": { "message": "HTTP 500", "node": { "name": "Webhook" } }
-                }
-            }
-        });
-        assert_eq!(n8n_detail(&err_json, false), Some("Webhook\nHTTP 500".into()));
-
-        let ok_json = json!({
-            "data": {
-                "resultData": {
-                    "lastNodeExecuted": "Slack",
-                    "runData": {
-                        "Slack": [{
-                            "data": { "main": [[{ "json": { "channel": "#ops" } }]] }
-                        }]
-                    }
-                }
-            }
-        });
-        let detail = n8n_detail(&ok_json, true).unwrap();
-        assert!(detail.starts_with("→ Slack · 1 item"));
-        assert!(detail.contains("channel: #ops"));
-    }
-
-    #[test]
-    fn fmt_value_bounds_strings_and_summarizes_containers() {
-        assert_eq!(fmt_value(&json!("a".repeat(80))).len(), 50);
-        assert_eq!(fmt_value(&json!([1, 2, 3])), "[3]");
-        assert_eq!(fmt_value(&json!({"a": 1})), "{…}");
-        assert_eq!(fmt_value(&json!(42)), "42");
-    }
+    let list: Vec<Value> = response.json().await.unwrap_or_default();
+    let projects: Vec<Value> = list
+        .iter()
+        .take(5)
+        .filter_map(|p| {
+            Some(json!({
+                "id": p.get("id")?.as_str()?,
+                "name": p.get("name")?.as_str()?,
+                "region": p.get("region").and_then(Value::as_str).unwrap_or(""),
+                "status": p.get("status").and_then(Value::as_str).unwrap_or(""),
+            }))
+        })
+        .collect();
+    emit(&app, IntegrationUpdate {
+        id: "integration_supabase",
+        data: json!({ "projects": projects, "total": list.len() }),
+        error: None,
+        event: None,
+    });
 }

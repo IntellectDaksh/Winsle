@@ -8,13 +8,13 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tauri::AppHandle;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const POLL: Duration = Duration::from_secs(2);
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct NotifInfo {
     pub id: String,
@@ -125,22 +125,12 @@ pub fn spawn(app: AppHandle) {
                 }
             };
             logged = false;
-            // Windows trims or recreates the db (cleanup, profile reset): ids
-            // restart lower and `Id > after` would never match again.
-            if rows.is_empty() {
-                if let Ok(max) = max_id(c) {
-                    if max < after {
-                        last_id = Some(max);
-                    }
-                }
-            }
             for row in rows {
                 last_id = Some(row.id);
                 if crate::live::paused() {
                     continue;
                 }
                 if let Some(info) = to_info(row) {
-                    super::notif_inbox::record(info.clone());
                     crate::live::emit(&app, "live-notif", info);
                 }
             }

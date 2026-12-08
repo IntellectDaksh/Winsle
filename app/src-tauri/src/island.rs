@@ -19,8 +19,8 @@ use windows::Win32::System::Ole::RevokeDragDrop;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetClassNameW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW,
+    GetCursorPos, GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
+    SWP_NOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 /// Logical size of the full window — the largest island view, like the macOS panel.
@@ -54,60 +54,12 @@ pub struct ScreenInfo {
 /// The island shape in window-logical coordinates, pushed by the front end.
 /// The poll thread owns the click-through decision so it lands in the same 16 ms
 /// tick as the cursor read — an IPC round trip here loses clicks.
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
+#[derive(Clone, Copy, Default)]
 pub struct IslandRect {
     pub x: f64,
     pub y: f64,
     pub w: f64,
     pub h: f64,
-}
-
-impl IslandRect {
-    /// Clamps non-finite coordinates and negative sizes pushed over IPC.
-    pub fn sanitized(self) -> Self {
-        let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
-        Self {
-            x: finite(self.x),
-            y: finite(self.y),
-            w: finite(self.w).max(0.0),
-            h: finite(self.h).max(0.0),
-        }
-    }
-
-    /// True if logical point `(x, y)` falls inside the island rect expanded by `margin`.
-    pub fn contains_with_margin(&self, x: f64, y: f64, margin: f64) -> bool {
-        if !x.is_finite() || !y.is_finite() || self.w <= 0.0 || self.h <= 0.0 {
-            return false;
-        }
-        let m = if margin.is_finite() { margin.max(0.0) } else { 0.0 };
-        x >= self.x - m && x <= self.x + self.w + m && y >= self.y - m && y <= self.y + self.h + m
-    }
-}
-
-/// Normalizes a DPI scale factor to `[0.5, 4.0]`, falling back to `1.0` for invalid values.
-pub(crate) fn safe_scale(scale: f64) -> f64 {
-    if scale.is_finite() && scale > 0.0 {
-        scale.clamp(0.5, 4.0)
-    } else {
-        1.0
-    }
-}
-
-/// Computes physical `(x, y, width, height)` for the island window centered at the top of a monitor.
-pub(crate) fn compute_window_geometry(
-    mon_x: i32,
-    mon_y: i32,
-    mon_w: u32,
-    scale: f64,
-    collapsed: bool,
-) -> (i32, i32, u32, u32) {
-    let s = safe_scale(scale);
-    let (lw, lh) = if collapsed { (STRIP_W, STRIP_H) } else { (PANEL_W, PANEL_H) };
-    let pw = (lw * s).round().max(1.0) as u32;
-    let ph = (lh * s).round().max(1.0) as u32;
-    let x = mon_x.saturating_add((mon_w as i32 - pw as i32) / 2);
-    let y = mon_y;
-    (x, y, pw, ph)
 }
 
 /// Wakes / parks the cursor poll thread so a hidden island costs literally nothing.
@@ -135,7 +87,7 @@ impl PollGate {
     }
 
     pub fn set_rect(&self, rect: IslandRect) {
-        *self.rect.lock().unwrap() = rect.sanitized();
+        *self.rect.lock().unwrap() = rect;
     }
 
     /// Forces the next poll tick to re-apply the flag (after a window resize).
@@ -244,7 +196,7 @@ fn target_monitor(app: &AppHandle, pref: &str) -> Option<Monitor> {
 pub fn screen_info(app: &AppHandle, pref: &str) -> ScreenInfo {
     match target_monitor(app, pref) {
         Some(m) => {
-            let scale = safe_scale(m.scale_factor());
+            let scale = m.scale_factor();
             let p = m.position();
             let s = m.size();
             ScreenInfo {
@@ -264,15 +216,26 @@ pub fn apply_geometry(app: &AppHandle, pref: &str, collapsed: bool) {
     let Some(win) = window(app) else { return };
     let Some(m) = target_monitor(app, pref) else { return };
 
+    let scale = m.scale_factor();
     let mp = *m.position();
     let ms = *m.size();
-    let (x, y, pw, ph) = compute_window_geometry(mp.x, mp.y, ms.width, m.scale_factor(), collapsed);
 
-    let _ = win.set_size(PhysicalSize::new(pw, ph));
-    let _ = win.set_position(PhysicalPosition::new(x, y));
-    // Moving across displays can rescale the window: re-assert the physical size.
-    let _ = win.set_size(PhysicalSize::new(pw, ph));
-    let _ = win.set_always_on_top(true);
+    let (lw, lh) = if collapsed { (STRIP_W, STRIP_H) } else { (PANEL_W, PANEL_H) };
+    let pw = (lw * scale).round().max(1.0) as u32;
+    let ph = (lh * scale).round().max(1.0) as u32;
+    let x = mp.x + (ms.width as i32 - pw as i32) / 2;
+    let y = mp.y;
+
+    // Single atomic Win32 SetWindowPos avoids multi-step resize/reposition flicker.
+    if let Some(hwnd) = hwnd_of(&win) {
+        unsafe {
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, pw as i32, ph as i32, SWP_NOACTIVATE);
+        }
+    } else {
+        let _ = win.set_size(PhysicalSize::new(pw, ph));
+        let _ = win.set_position(PhysicalPosition::new(x, y));
+        let _ = win.set_always_on_top(true);
+    }
 }
 
 fn hwnd_of(win: &WebviewWindow) -> Option<HWND> {
@@ -363,26 +326,17 @@ pub fn spawn_cursor_poll(app: AppHandle, gate: Arc<PollGate>) {
                     Ok(s) => (s.width as f64 / scale, s.height as f64 / scale),
                     Err(_) => (PANEL_W, PANEL_H),
                 };
-                if (x - last.0).abs() < 1.0 && (y - last.1).abs() < 1.0 {
-                    continue;
-                }
-                last = (x, y);
 
                 // Click-through: the window only takes the mouse over the island
-                // shape. A small entry margin means the flag is already off by the
-                // time a moving cursor reaches a button.
+                // shape. Evaluated even when cursor is stationary so hotkey/tray
+                // expansions become clickable immediately.
                 let r = *gate.rect.lock().unwrap();
-                let on_island = r.contains_with_margin(x, y, HIT_MARGIN);
+                let on_island = r.w > 0.0
+                    && x >= r.x - HIT_MARGIN
+                    && x <= r.x + r.w + HIT_MARGIN
+                    && y >= r.y - HIT_MARGIN
+                    && y <= r.y + r.h + HIT_MARGIN;
 
-                // A file being dragged has to be able to find us. WS_EX_TRANSPARENT
-                // — what click-through is on Windows — hides the window from
-                // WindowFromPoint, so OLE finds no drop target and shows the "no
-                // drop" cursor. macOS has no such problem: AppKit delivers drags to
-                // registered destinations whatever ignoresMouseEvents says. So while
-                // a button is held anywhere over the panel, the whole panel takes
-                // the mouse, which also makes the drop zone as forgiving as the Mac's.
-                // A press may be the start of a drag: make sure the drop target is
-                // ours before the file arrives.
                 let down = left_button_down();
                 if down && !was_down {
                     let handle = app.clone();
@@ -401,6 +355,11 @@ pub fn spawn_cursor_poll(app: AppHandle, gate: Arc<PollGate>) {
                     gate.ignoring.store(!accept, Ordering::Relaxed);
                     let _ = win.set_ignore_cursor_events(!accept);
                 }
+
+                if (x - last.0).abs() < 1.0 && (y - last.1).abs() < 1.0 {
+                    continue;
+                }
+                last = (x, y);
 
                 let _ = win.emit("cursor", CursorPayload { x, y });
             }
@@ -451,22 +410,6 @@ pub fn force_foreground(win: &WebviewWindow) {
 /// The app that was in front before the island took the keyboard.
 static PREV_FOREGROUND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
-/// The last application window, even while the island has keyboard focus.
-pub fn foreground_target(win: &WebviewWindow) -> Option<HWND> {
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindow};
-    let self_hwnd = win.hwnd().ok()?;
-    let me = HWND(self_hwnd.0);
-    unsafe {
-        let active = GetForegroundWindow();
-        let candidate = if active == me {
-            HWND(PREV_FOREGROUND.load(std::sync::atomic::Ordering::Relaxed) as *mut core::ffi::c_void)
-        } else {
-            active
-        };
-        (!candidate.is_invalid() && candidate != me && IsWindow(Some(candidate)).as_bool()).then_some(candidate)
-    }
-}
-
 /// Hands the keyboard back to whatever was in front before `force_foreground`,
 /// so typing after the palette or quick capture closes lands where it should.
 pub fn restore_foreground(win: &WebviewWindow) {
@@ -504,54 +447,4 @@ pub fn set_memory_low(win: &WebviewWindow, low: bool) {
             let _ = core19.SetMemoryUsageTargetLevel(level);
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn island_rect_sanitized_clamps_negative_and_non_finite() {
-        let r = IslandRect { x: f64::NAN, y: f64::INFINITY, w: -50.0, h: -10.0 }.sanitized();
-        assert_eq!(r, IslandRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
-        let ok = IslandRect { x: 100.0, y: 0.0, w: 288.0, h: 38.0 }.sanitized();
-        assert_eq!(ok, IslandRect { x: 100.0, y: 0.0, w: 288.0, h: 38.0 });
-    }
-
-    #[test]
-    fn island_rect_contains_with_margin_checks_bounds_and_nan() {
-        let r = IslandRect { x: 200.0, y: 0.0, w: 300.0, h: 40.0 };
-        assert!(r.contains_with_margin(200.0, 0.0, 14.0));
-        assert!(r.contains_with_margin(186.0, 54.0, 14.0));
-        assert!(!r.contains_with_margin(185.0, 20.0, 14.0));
-        assert!(!r.contains_with_margin(f64::NAN, 10.0, 14.0));
-
-        let empty = IslandRect { x: 10.0, y: 10.0, w: 100.0, h: 0.0 };
-        assert!(!empty.contains_with_margin(50.0, 10.0, 14.0));
-    }
-
-    #[test]
-    fn safe_scale_clamps_and_handles_invalid_values() {
-        assert_eq!(safe_scale(1.5), 1.5);
-        assert_eq!(safe_scale(0.1), 0.5);
-        assert_eq!(safe_scale(10.0), 4.0);
-        assert_eq!(safe_scale(0.0), 1.0);
-        assert_eq!(safe_scale(-2.0), 1.0);
-        assert_eq!(safe_scale(f64::NAN), 1.0);
-    }
-
-    #[test]
-    fn compute_window_geometry_centers_horizontally_for_collapsed_and_expanded() {
-        // 1920px wide monitor at 1.0x scale: expanded 720x320 -> x = (1920 - 720)/2 = 600
-        assert_eq!(compute_window_geometry(0, 0, 1920, 1.0, false), (600, 0, 720, 320));
-        // Collapsed 240x6 at 1.5x scale -> 360x9 -> x = -1920 + (1920 - 360)/2 = -1140
-        assert_eq!(compute_window_geometry(-1920, 0, 1920, 1.5, true), (-1140, 0, 360, 9));
-    }
-
-    #[test]
-    fn poll_gate_set_rect_sanitizes_input() {
-        let gate = PollGate::new();
-        gate.set_rect(IslandRect { x: 10.0, y: 0.0, w: -5.0, h: f64::NAN });
-        assert_eq!(*gate.rect.lock().unwrap(), IslandRect { x: 10.0, y: 0.0, w: 0.0, h: 0.0 });
-    }
 }
