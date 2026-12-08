@@ -45,7 +45,8 @@ function sharedSounds(): Plugin {
 export default defineConfig({
   plugins: [sharedSounds()],
   clearScreen: false,
-  server: { port: 1420, strictPort: true, host: "127.0.0.1" },
+  // Cargo workspace target/ sits inside app/; watching it hits EBUSY on Windows while rustc writes.
+  server: { port: 1420, strictPort: true, host: "127.0.0.1", watch: { ignored: ["**/target/**", "**/src-tauri/**"] } },
   envPrefix: ["VITE_", "TAURI_ENV_"],
   build: {
     target: "chrome110",
@@ -56,6 +57,7 @@ export default defineConfig({
       input: {
         island: resolve(__dirname, "index.html"),
         settings: resolve(__dirname, "settings.html"),
+        snip: resolve(__dirname, "snip.html"),
       },
     },
   },
