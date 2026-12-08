@@ -9,7 +9,6 @@ import { ICONS } from "../views/icons";
 import { Live, fmtBytes, fmtClock, fmtUntil, type CompactKind } from "./store";
 import { COMPACT_LIVE_W } from "../core/layout";
 import { lineAt } from "./lyrics";
-import { summarizeProgress } from "./progress-utils";
 
 interface Slot {
   kind: CompactKind;
@@ -161,14 +160,12 @@ function buildSlot(kind: CompactKind): Slot {
           const items = Live.activeDownloads();
           const first = items[0];
           if (!first) return;
-          const summary = summarizeProgress(first.bytes, first.totalBytes, first.speed, first.done);
           a.textContent = items.length > 1 ? `${first.name} +${items.length - 1}` : first.name;
-          const etaPart = summary.etaFormatted ? ` · ${summary.etaFormatted}` : "";
-          b.textContent = `${fmtBytes(first.bytes)} · ${fmtBytes(first.speed)}/s${etaPart}`;
+          b.textContent = `${fmtBytes(first.bytes)} · ${fmtBytes(first.speed)}/s`;
           const fill = bar.firstElementChild as HTMLElement;
-          if (summary.pct != null) {
+          if (first.totalBytes) {
             bar.classList.remove("indeterminate");
-            fill.style.width = `${summary.pct}%`;
+            fill.style.width = `${Math.min(100, (first.bytes / first.totalBytes) * 100)}%`;
           } else {
             bar.classList.add("indeterminate");
             fill.style.width = "";
@@ -188,8 +185,7 @@ function buildSlot(kind: CompactKind): Slot {
         update() {
           const f = Live.flash;
           if (!f) return;
-          // `until` is unique per setFlash, so an identical repeat flash re-pops too.
-          const k = `${f.until}|${f.icon}|${f.title}|${f.sub}|${f.level ?? ""}|${f.swatch ?? ""}`;
+          const k = `${f.icon}|${f.title}|${f.sub}|${f.level ?? ""}|${f.swatch ?? ""}`;
           if (k === key) return;
           key = k;
           const glyph = {
