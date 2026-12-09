@@ -452,13 +452,11 @@ export class BotEngine {
     this.morph = 0;
   }
 
-  /** True while anything is still moving — lets the island stop its RAF loop. */
-  get busy(): boolean {
+  /** True while interactive motion (tweens, particles, look/scale/color lerp) is active. */
+  get activeMotion(): boolean {
     return (
       this.tweens.size > 0 ||
       this.particles.length > 0 ||
-      this.cfg.bounces || this.cfg.scans || this.cfg.breathes || this.cfg.zz || this.cfg.sweat ||
-      this.isMini ||
       Math.abs(this.tgYaw - this.yaw) > 0.002 ||
       Math.abs(this.tgPitch - this.pitch) > 0.002 ||
       Math.abs(this.tgTilt - this.tilt) > 0.002 ||
@@ -469,6 +467,15 @@ export class BotEngine {
       Math.abs(this.col[0] - this.colT[0]) > 0.003 ||
       Math.abs(this.col[1] - this.colT[1]) > 0.003 ||
       Math.abs(this.col[2] - this.colT[2]) > 0.003
+    );
+  }
+
+  /** True while anything is still moving — lets the island stop its RAF loop. */
+  get busy(): boolean {
+    return (
+      this.activeMotion ||
+      this.cfg.bounces || this.cfg.scans || this.cfg.breathes || this.cfg.zz || this.cfg.sweat ||
+      this.isMini
     );
   }
 
