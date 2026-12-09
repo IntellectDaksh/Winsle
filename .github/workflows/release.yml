@@ -78,6 +78,7 @@ jobs:
           projectPath: app
           tagName: ${{ github.ref_name }}
           releaseName: Winsle ${{ github.ref_name }}
-          releaseBody: See CHANGELOG.md. Download Winsle_*_x64-setup.exe and run it.
-          releaseDraft: true
+          releaseBody: See CHANGELOG.md. Winsle updates automatically in-app, or run Winsle_*_x64-setup.exe. Add [update:compulsory] or [update:beta] to release notes to control update tier.
+          releaseDraft: false
+          prerelease: ${{ contains(github.ref_name, '-beta') || contains(github.ref_name, '-rc') }}
           includeUpdaterJson: true
