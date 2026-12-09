@@ -12,6 +12,7 @@ mod secrets;
 mod settings;
 mod live;
 mod tray;
+mod updater;
 mod win_user;
 
 use std::os::windows::process::CommandExt;
@@ -99,6 +100,9 @@ fn set_collapsed(app: AppHandle, shared: State<Shared>, collapsed: bool) {
     island::set_ignore_cursor(&app, false);
     shared.gate.forget_ignore_state();
     shared.gate.set_active(!collapsed);
+    if let Some(win) = island::window(&app) {
+        island::set_memory_low(&win, collapsed);
+    }
 }
 
 /// Lock mode: always click-through. Applied right away, since the poll only
@@ -328,7 +332,7 @@ fn log_line(message: String) {
 /// for the *same* arguments as the island (see `additionalBrowserArgs` in
 /// tauri.conf.json) — a mismatch makes the second window come up blank, with no
 /// error anywhere.
-const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,BackForwardCache,AudioServiceOutOfProcess,SpareRendererForSitePerProcess,Prerender2 --enable-features=NetworkServiceInProcess2 --autoplay-policy=no-user-gesture-required --disable-background-networking --disable-component-update --disable-extensions --js-flags=--max-old-space-size=128";
+const BROWSER_ARGS: &str = "--disable-gpu --disable-gpu-compositing --disable-webgl --disable-webgl2 --disable-3d-apis --disable-accelerated-2d-canvas --disable-gpu-shader-disk-cache --renderer-process-limit=1 --disable-site-isolation-trials --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,BackForwardCache,AudioServiceOutOfProcess,SpareRendererForSitePerProcess,Prerender2 --enable-features=NetworkServiceInProcess2 --autoplay-policy=no-user-gesture-required --disable-background-networking --disable-component-update --disable-extensions --js-flags=--max-old-space-size=64";
 
 /// In a dev build the pages are served by Vite, so the second window needs the
 /// absolute dev URL; a bundled build resolves it inside the app bundle.
@@ -483,6 +487,10 @@ pub fn run() {
             live::tools::files_tidy_plan,
             live::tools::files_tidy_apply,
             live::tools::files_tidy_undo,
+            updater::update_check,
+            updater::update_install,
+            updater::update_skip,
+            updater::update_current_version,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -511,6 +519,12 @@ pub fn run() {
             integrations::start(handle.clone());
             live::start(handle.clone());
             mcp::spawn(handle.clone());
+            updater::spawn(handle.clone());
+            // Trim initial startup working set once launch greeting settles.
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(10));
+                island::trim_process_tree();
+            });
             Ok(())
         })
         .run(tauri::generate_context!())

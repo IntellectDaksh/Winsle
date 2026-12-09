@@ -41,6 +41,12 @@ pub struct Settings {
     /// Local MCP server on 127.0.0.1:47821.
     #[serde(default = "default_mcp_enabled")]
     pub mcp_enabled: bool,
+    /// Opt-in to testing / beta pre-release updates.
+    #[serde(default)]
+    pub beta_updates: bool,
+    /// Version skipped by user for optional updates.
+    #[serde(default)]
+    pub skipped_version: String,
 }
 
 fn default_focus_blocklist() -> Vec<String> {
@@ -90,6 +96,8 @@ impl Default for Settings {
             focus_guard_action: default_focus_guard_action(),
             dictator_path: String::new(),
             mcp_enabled: default_mcp_enabled(),
+            beta_updates: false,
+            skipped_version: String::new(),
         }
     }
 }
