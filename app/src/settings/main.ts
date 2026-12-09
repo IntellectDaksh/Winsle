@@ -429,6 +429,39 @@ function generalSection(): HTMLElement {
     void save();
   });
 
+  const updateNote = h("span", { class: "hint", text: "Direct in-app updates via GitHub Releases" });
+  const installUpdateBtn = h("button", { class: "secondary", text: "Install", style: "display:none" }) as HTMLButtonElement;
+  let foundUpdate: { version: string; downloadUrl: string; assetName: string; tier: string } | null = null;
+  installUpdateBtn.addEventListener("click", () => {
+    if (!foundUpdate) return;
+    installUpdateBtn.disabled = true;
+    installUpdateBtn.textContent = "Downloading…";
+    void Bridge.updateInstall(foundUpdate.downloadUrl, foundUpdate.assetName).catch((e) => {
+      updateNote.textContent = String(e).replace(/^Error:\s*/, "");
+      installUpdateBtn.disabled = false;
+      installUpdateBtn.textContent = `Install v${foundUpdate?.version ?? ""}`;
+    });
+  });
+
+  const checkUpdateBtn = h("button", { class: "secondary", text: "Check for updates" }) as HTMLButtonElement;
+  checkUpdateBtn.addEventListener("click", () => {
+    updateNote.textContent = "Checking…";
+    void Bridge.updateCheck(settings.betaUpdates ?? false).then((u) => {
+      if (!u) {
+        foundUpdate = null;
+        installUpdateBtn.style.display = "none";
+        updateNote.textContent = "Up to date";
+        return;
+      }
+      foundUpdate = u;
+      updateNote.textContent = `v${u.version} (${u.tier})`;
+      installUpdateBtn.textContent = `Install v${u.version}`;
+      installUpdateBtn.style.display = "";
+    }).catch((e) => {
+      updateNote.textContent = String(e).replace(/^Error:\s*/, "");
+    });
+  });
+
   return h(
     "section",
     {},
@@ -464,6 +497,16 @@ function generalSection(): HTMLElement {
       h("label", { text: "Local MCP server" }),
       toggle(settings.mcpEnabled ?? true, (v) => { settings.mcpEnabled = v; void save(); }),
       h("span", { class: "hint", text: "http://127.0.0.1:47821/mcp (restart to apply)" }),
+    ),
+    h("div", { class: "row" },
+      h("label", { text: "Testing (beta) updates" }),
+      toggle(settings.betaUpdates ?? false, (v) => { settings.betaUpdates = v; void save(); }),
+    ),
+    h("div", { class: "row" },
+      h("label", { text: "Updates" }),
+      checkUpdateBtn,
+      installUpdateBtn,
+      updateNote,
     ),
   );
 }
