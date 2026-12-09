@@ -447,4 +447,64 @@ pub fn set_memory_low(win: &WebviewWindow, low: bool) {
             let _ = core19.SetMemoryUsageTargetLevel(level);
         }
     });
+    if low {
+        trim_process_tree();
+    }
+}
+
+/// Ask Windows to trim working-set pages of Winsle and its WebView2 child tree.
+pub fn trim_process_tree() {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SET_QUOTA,
+    };
+
+    unsafe {
+        let _ = EmptyWorkingSet(GetCurrentProcess());
+        let root_pid = GetCurrentProcessId();
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut pairs: Vec<(u32, u32)> = Vec::new();
+        if Process32FirstW(snap, &mut entry).is_ok() {
+            loop {
+                pairs.push((entry.th32ProcessID, entry.th32ParentProcessID));
+                if Process32NextW(snap, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+
+        // BFS descendants of winsle.exe (browser -> renderer/utility/crashpad).
+        let mut owned = vec![root_pid];
+        let mut i = 0;
+        while i < owned.len() {
+            let cur = owned[i];
+            i += 1;
+            for &(pid, ppid) in &pairs {
+                if ppid == cur && !owned.contains(&pid) {
+                    owned.push(pid);
+                }
+            }
+        }
+        for &pid in owned.iter().skip(1) {
+            if let Ok(h) = OpenProcess(
+                PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION,
+                false,
+                pid,
+            ) {
+                let _ = EmptyWorkingSet(h);
+                let _ = CloseHandle(h);
+            }
+        }
+    }
 }
