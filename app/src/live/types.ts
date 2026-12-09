@@ -195,3 +195,22 @@ export interface FocusDistraction {
   title: string;
   action: string;
 }
+
+export type UpdateTier = "optional" | "beta" | "compulsory";
+
+export interface UpdateInfo {
+  version: string;
+  current: string;
+  tier: UpdateTier;
+  notes: string;
+  downloadUrl: string;
+  assetName: string;
+  size: number;
+}
+
+export interface UpdateProgress {
+  downloaded: number;
+  total: number;
+  percent: number;
+  stage: string;
+}

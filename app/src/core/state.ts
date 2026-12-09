@@ -103,6 +103,8 @@ export interface Settings {
   focusGuardAction?: "warn" | "minimize";
   dictatorPath?: string;
   mcpEnabled?: boolean;
+  betaUpdates?: boolean;
+  skippedVersion?: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -124,6 +126,8 @@ export const DEFAULT_SETTINGS: Settings = {
   focusGuardAction: "warn",
   dictatorPath: "",
   mcpEnabled: true,
+  betaUpdates: false,
+  skippedVersion: "",
 };
 
 type Listener = () => void;

@@ -7,7 +7,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { Settings } from "./state";
 import type {
-  AppEntry, AppUsage, ColorInfo, DayUsage, DictatorStatus, FileSearchHit, ProcInfo, TaskLine, TidyMove, TranscriptStats,
+  AppEntry, AppUsage, ColorInfo, DayUsage, DictatorStatus, FileSearchHit, ProcInfo, TaskLine, TidyMove, TranscriptStats, UpdateInfo,
 } from "../live/types";
 
 export const IS_TAURI =
@@ -157,6 +157,11 @@ export const Bridge = {
   filesTidyPlan: (folder?: string) => call<TidyMove[]>("files_tidy_plan", { folder: folder ?? null }),
   filesTidyApply: (moves: TidyMove[]) => callOrThrow<number>("files_tidy_apply", { moves }),
   filesTidyUndo: () => callOrThrow<number>("files_tidy_undo"),
+  updateCheck: (includeBeta?: boolean) => callOrThrow<UpdateInfo | null>("update_check", { includeBeta: includeBeta ?? null }),
+  updateInstall: (downloadUrl?: string, assetName?: string) =>
+    callOrThrow<void>("update_install", { downloadUrl: downloadUrl ?? null, assetName: assetName ?? null }),
+  updateSkip: (version: string) => call<void>("update_skip", { version }),
+  updateCurrentVersion: () => call<string>("update_current_version"),
 };
 
 export interface IntegrationUpdate {

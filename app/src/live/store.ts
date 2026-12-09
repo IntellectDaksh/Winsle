@@ -8,7 +8,9 @@ import { Sound } from "../core/sound";
 import { State } from "../core/state";
 import { load, prefs, save, today } from "./prefs";
 import { trackChanged } from "./lyrics";
-import type { AppUsage, ColorInfo, TaskLine } from "./types";
+import type {
+  AppUsage, ColorInfo, TaskLine, UpdateInfo, UpdateProgress,
+} from "./types";
 import type {
   CalendarEvent, CalendarInfo, ClipInfo, MediaInfo, NetInfo, PowerInfo, VolumeInfo, NotifInfo, PrivacyInfo, ProgressItem, ProgressInfo, SysInfo,
 } from "./types";
@@ -133,6 +135,9 @@ class LiveStore {
   power: PowerInfo | null = null;
   online = true;
   volume: VolumeInfo | null = null;
+  update: UpdateInfo | null = null;
+  updateProgress: UpdateProgress | null = null;
+  updateError: string | null = null;
   /** Notifications that arrived while a Focus timer ran — summarised after. */
   private heldDuringFocus = 0;
   /** When the current ai_assistant Code burst of activity began (performance.now()). */
@@ -745,6 +750,27 @@ class LiveStore {
       void Bridge.dictatorTrigger()
         .then((msg) => this.setFlash({ icon: "bolt", color: "#34D399", title: "Dictator", sub: msg, view: "agent" }, 2800))
         .catch((err) => this.setFlash({ icon: "bang", color: "#F4505E", title: "Dictator", sub: String(err).replace(/^Error:\s*/, ""), view: "agent" }, 4000));
+    });
+    void onEvent<UpdateInfo>("update-available", (u) => {
+      this.update = u;
+      this.updateError = null;
+      this.updateProgress = null;
+      if (u.tier === "compulsory") {
+        this.open("update");
+      } else {
+        this.setFlash({
+          icon: "bolt",
+          color: "#38BDF8",
+          title: `Update v${u.version}`,
+          sub: u.tier === "beta" ? "Testing beta available" : "Optional update ready",
+          view: "update",
+        }, 5000);
+      }
+      State.notify();
+    });
+    void onEvent<UpdateProgress>("update-progress", (p) => {
+      this.updateProgress = p;
+      State.notify();
     });
     // Screen time, refreshed in the background for limits and the recap.
     window.setInterval(() => void this.loadUsage(), 5 * 60_000);

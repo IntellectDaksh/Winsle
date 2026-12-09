@@ -82,6 +82,8 @@ export class Island {
   private greeting = new Greeting();
 
   private running = false;
+  private idleRafTimer: number | null = null;
+  private lastGeom = { w: -1, h: -1, r: -1 };
   private lastFrame = 0;
   private dirty = true;
   private canvasPx = 0;
@@ -389,6 +391,7 @@ export class Island {
   }
 
   collapse() {
+    if (State.view === "update" && Live.update?.tier === "compulsory") return;
     State.isPinned = false;
     this.fsm.pinned = false;
     // Drive the state machine rather than the mode: setting the mode behind its
@@ -554,6 +557,8 @@ export class Island {
     const w = this.width.value;
     const hh = this.height.value;
     const r = this.radius.value;
+    if (w === this.lastGeom.w && hh === this.lastGeom.h && r === this.lastGeom.r) return;
+    this.lastGeom = { w, h: hh, r };
     this.islandEl.style.width = `${w}px`;
     this.islandEl.style.height = `${hh}px`;
     this.islandEl.style.borderRadius = `0 0 ${r}px ${r}px`;
@@ -795,6 +800,13 @@ export class Island {
   // ── Frame loop ──────────────────────────────────────────────────────────────
 
   ensureRunning() {
+    if (this.idleRafTimer != null) {
+      window.clearTimeout(this.idleRafTimer);
+      this.idleRafTimer = null;
+      this.lastFrame = performance.now();
+      requestAnimationFrame(this.frame);
+      return;
+    }
     if (this.running) return;
     this.running = true;
     this.lastFrame = performance.now();
@@ -859,7 +871,20 @@ export class Island {
         greetingActive || this.engine.busy || UploadSeq.isActive;
 
     if (busy) {
-      requestAnimationFrame(this.frame);
+      const ambientOnly =
+        State.mode === "compact" &&
+        !settling &&
+        this.botCx.settled && this.botCy.settled && this.botSize.settled &&
+        !greetingActive && !UploadSeq.isActive && !this.engine.activeMotion;
+      if (ambientOnly) {
+        // ponytail: throttle idle ambient breathing/zz in compact mode to ~12fps; upgrade to event-driven if still noticeable
+        this.idleRafTimer = window.setTimeout(() => {
+          this.idleRafTimer = null;
+          requestAnimationFrame(this.frame);
+        }, 80);
+      } else {
+        requestAnimationFrame(this.frame);
+      }
     } else {
       this.running = false;
       Sound.idle();

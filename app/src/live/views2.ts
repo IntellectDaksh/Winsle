@@ -5,13 +5,13 @@
 import { Bridge } from "../core/bridge";
 import type { IslandViewName } from "../core/layout";
 import { State } from "../core/state";
-import { h, svg } from "../views/dom";
+import { clear, h, svg } from "../views/dom";
 import { ICONS } from "../views/icons";
 import type { ViewActions, ViewHost } from "../views/views";
 import { Dev, contextWindow, fmtDuration, fmtTokens } from "./dev";
 import { Live, fmtAgo, fmtHM, fmtTime } from "./store";
 import type { AppEntry, DayUsage } from "./types";
-import { empty, roundBtn, shell } from "./views";
+import { btn, empty, roundBtn, shell } from "./views";
 import { evaluate, convert } from "./calc";
 import { Agent } from "./agent";
 import { answerBubble } from "./views3";
@@ -332,6 +332,7 @@ function buildPalette(actions: ViewActions): ViewHost {
     const lockTitle = Live.locked ? "Unlock island" : "Lock island (ghost mode)";
     if (fuzzy(lockTitle, ql) || "ghost".startsWith(ql)) scored.push([40, { icon: ICONS.lock, title: lockTitle, sub: "Ctrl+Alt+L", run: () => { window.dispatchEvent(new CustomEvent("winsle-lock")); } }]);
     if (fuzzy("Do not disturb", ql)) scored.push([40, { icon: ICONS.moon, title: Live.dnd ? "Turn off do not disturb" : "Do not disturb", sub: "Notifications", run: () => Live.setDnd(!Live.dnd) }]);
+    if (fuzzy("Check for updates", ql)) scored.push([40, { icon: ICONS.download, title: "Check for updates", sub: "Winsle self-updater", run: () => { void Bridge.updateCheck(); actions.setView("update"); } }]);
     const snipSc = Math.max(fuzzy("Snip & Ask region screen", ql), "snip".startsWith(ql) ? 55 : 0);
     if (snipSc) scored.push([snipSc, { icon: ICONS.sparkle, title: "Snip & Ask", sub: "Ctrl+Alt+S · Circle or drag region", run: () => { void Bridge.snipOpen(); } }]);
     const dictSc = Math.max(fuzzy("Dictate voice Dictator mic", ql), "dictat".startsWith(ql) ? 55 : 0);
@@ -616,11 +617,84 @@ function buildMore(actions: ViewActions): ViewHost {
   };
 }
 
+function buildUpdate(actions: ViewActions): ViewHost {
+  const title = h("div", { class: "lv-name" });
+  const badge = h("span", { class: "lv-meta" });
+  const notes = h("div", { class: "lv-meta", style: "white-space:pre-wrap;max-height:76px;overflow:auto;margin-top:4px" });
+  const fill = h("i");
+  const track = h("div", { class: "lv-track", style: "display:none;margin-top:8px" }, fill);
+  const status = h("div", { class: "lv-meta", style: "margin-top:4px" });
+  const acts = h("div", { class: "lv-row-acts", style: "margin-top:8px" });
+  const { el } = shell(h("div", { class: "lv-col" }, title, badge, notes, track, status, acts));
+
+  let key = "";
+  return {
+    el,
+    sync() {
+      const u = Live.update;
+      const p = Live.updateProgress;
+      const k = `${u?.version ?? ""}|${u?.tier ?? ""}|${p?.percent ?? -1}|${p?.stage ?? ""}|${Live.updateError ?? ""}`;
+      if (k === key) return;
+      key = k;
+      clear(acts);
+      if (!u) {
+        title.textContent = "Winsle is up to date";
+        badge.textContent = "";
+        notes.textContent = "No pending updates found on GitHub Releases.";
+        track.style.display = "none";
+        status.textContent = Live.updateError ?? "";
+        acts.append(
+          btn("Check now", "primary", () => {
+            status.textContent = "Checking…";
+            void Bridge.updateCheck().then((res) => {
+              if (res) Live.update = res;
+              else status.textContent = "Already on the latest version";
+              State.notify();
+            }).catch((e) => { Live.updateError = String(e); State.notify(); });
+          }),
+          btn("Close", "secondary", () => actions.collapse()),
+        );
+        return;
+      }
+      const tierLabel = u.tier === "compulsory" ? "Compulsory update (required)" : u.tier === "beta" ? "Testing Beta" : "Optional update";
+      title.textContent = `Winsle v${u.version} available`;
+      badge.textContent = `${tierLabel} · current v${u.current}`;
+      notes.textContent = u.notes || "Includes new features and fixes.";
+      if (p) {
+        track.style.display = "";
+        fill.style.width = `${p.percent}%`;
+        status.textContent = p.stage === "installing" ? "Launching installer…" : `Downloading… ${p.percent}%`;
+      } else {
+        track.style.display = "none";
+        status.textContent = Live.updateError ?? "";
+      }
+      const installBtn = btn(p ? "Updating…" : "Update now", "primary", () => {
+        if (Live.updateProgress) return;
+        Live.updateError = null;
+        void Bridge.updateInstall(u.downloadUrl, u.assetName).catch((err) => {
+          Live.updateProgress = null;
+          Live.updateError = String(err).replace(/^Error:\s*/, "");
+          State.notify();
+        });
+      });
+      acts.append(installBtn);
+      if (u.tier !== "compulsory" && !p) {
+        acts.append(btn("Later", "secondary", () => {
+          void Bridge.updateSkip(u.version);
+          Live.update = null;
+          actions.collapse();
+        }));
+      }
+    },
+  };
+}
+
 export function buildMoreViews(actions: ViewActions, map: Map<IslandViewName, ViewHost>) {
   map.set("more", buildMore(actions));
   map.set("dev", buildDev());
   map.set("palette", buildPalette(actions));
   map.set("usage", buildUsage());
   map.set("today", buildToday(actions));
+  map.set("update", buildUpdate(actions));
 }
 

@@ -36,7 +36,8 @@ export type IslandViewName =
   | "usage"
   | "today"
   | "more"
-  | "agent";
+  | "agent"
+  | "update";
 
 export type BotStateName =
   | "idle"
@@ -119,6 +120,7 @@ export const VIEW_LAYOUTS: Record<IslandViewName, ViewLayout> = {
   agent: { height: 262, botX: 44, botY: 70, botDiameter: 30, agentMode: "none" },
   more: { height: 196, botX: 44, botY: 70, botDiameter: 30, agentMode: "none" },
   today: { height: 240, botX: 44, botY: 74, botDiameter: 34, agentMode: "none" },
+  update: { height: 210, botX: 44, botY: 74, botDiameter: 34, agentMode: "none" },
 };
 
 // The upload views above are only the fallback geometry. Once a file is actually
