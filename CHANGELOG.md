@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.0
+
+### Added
+- **Direct In-App Self-Updater**: checks GitHub Releases automatically and installs `Winsle_*_x64-setup.exe` directly inside Winsle with live download progress (never opens GitHub).
+- **Three Update Tiers**: supports **Optional** (default), **Testing / Beta** (opt-in toggle in Settings → General, or `-beta`/`-rc`/`[update:beta]`), and **Compulsory** (`[update:compulsory]` in release notes, non-dismissible until updated).
+
 ## 2.0.0
 
 ### Added

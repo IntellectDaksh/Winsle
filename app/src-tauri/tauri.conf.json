@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Winsle",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "identifier": "com.winsle.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -35,7 +35,7 @@
         "minimizable": false,
         "closable": false,
         "dragDropEnabled": true,
-        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,BackForwardCache,AudioServiceOutOfProcess,SpareRendererForSitePerProcess,Prerender2 --enable-features=NetworkServiceInProcess2 --autoplay-policy=no-user-gesture-required --disable-background-networking --disable-component-update --disable-extensions --js-flags=--max-old-space-size=128"
+        "additionalBrowserArgs": "--disable-gpu --disable-gpu-compositing --disable-webgl --disable-webgl2 --disable-3d-apis --disable-accelerated-2d-canvas --disable-gpu-shader-disk-cache --renderer-process-limit=1 --disable-site-isolation-trials --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,BackForwardCache,AudioServiceOutOfProcess,SpareRendererForSitePerProcess,Prerender2 --enable-features=NetworkServiceInProcess2 --autoplay-policy=no-user-gesture-required --disable-background-networking --disable-component-update --disable-extensions --js-flags=--max-old-space-size=64"
       }
     ]
   },
